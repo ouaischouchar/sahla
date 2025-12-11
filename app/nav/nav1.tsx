@@ -1,0 +1,463 @@
+import { Feather, Ionicons } from '@expo/vector-icons';
+import { useRouter } from 'expo-router';
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  Dimensions,
+  FlatList,
+  Image,
+  Modal,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+  Alert,
+} from 'react-native';
+import { BlurView } from 'expo-blur';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import supabase from '../../config/supabaseClient';
+
+import BottomNavBar from '../../components/BottomNavBar';
+import ahmed from "../../assets/ahmed.jpg";
+import ali from "../../assets/ali.jpg";
+import painter from "../../assets/painter.jpg";
+import plumber from "../../assets/plumber.jpg";
+import sara from "../../assets/sara.avif";
+import trainer from "../../assets/trainer.jpg";
+import p1 from "../../assets/paint1.jpeg";
+import p2 from "../../assets/paint2.jpg";
+import l2 from "../../assets/logo2.png";
+
+const { width } = Dimensions.get('window');
+
+export default function Nav1() {
+  const router = useRouter();
+  const [showNotifs, setShowNotifs] = useState(false);
+  const [showMenu, setShowMenu] = useState(false);
+  const [username, setUsername] = useState(''); // fullName
+  const [loadingName, setLoadingName] = useState(true);
+  const [taskersRemote, setTaskersRemote] = useState([]);
+  const [loadingTaskers, setLoadingTaskers] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const fetchFullName = useCallback(async () => {
+    setLoadingName(true);
+    try {
+      const {
+        data: { user },
+        error: userError,
+      } = await supabase.auth.getUser();
+
+      if (userError) {
+        console.log('Error getting current user:', userError.message);
+      }
+
+      let userId = user?.id;
+      if (!userId) {
+        const storedId = await AsyncStorage.getItem('clientId');
+        if (storedId) {
+          userId = storedId;
+        } else {
+          console.log('No user session found');
+          setLoadingName(false);
+          return;
+        }
+      }
+
+      console.log('Fetching client fullName using id:', userId);
+
+      const { data, error } = await supabase
+        .from('client')
+        .select('fullName')
+        .eq('id', userId)
+        .maybeSingle();
+
+      if (error) {
+        console.log('Error fetching fullName by id:', error.message);
+        Alert.alert('Error', 'User not found in client table');
+      } else if (data?.fullName) {
+        console.log('Fetched fullName by id:', data.fullName);
+        setUsername(data.fullName);
+      } else {
+        console.log('No fullName found for userId:', userId);
+      }
+    } catch (err) {
+      console.log('Unexpected error fetching username:', err);
+      Alert.alert('Error', 'Unexpected error fetching username');
+    } finally {
+      setLoadingName(false);
+    }
+  }, []);
+
+  const fetchTaskers = async () => {
+    setLoadingTaskers(true);
+    try {
+      const { data, error } = await supabase
+        .from('rtasker')
+        .select('id, name, description, price, profile_picture')
+        .limit(5);
+
+      if (error) {
+        console.log('Error fetching rtasker:', error.message);
+      } else if (data) {
+        setTaskersRemote(data);
+      }
+    } catch (err) {
+      console.log('Unexpected error fetching rtasker:', err);
+    } finally {
+      setLoadingTaskers(false);
+    }
+  };
+
+  const onRefresh = async () => {
+    setRefreshing(true);
+    await Promise.all([fetchFullName(), fetchTaskers()]);
+    setRefreshing(false);
+  };
+
+  useEffect(() => {
+    const ensureAuthenticated = async () => {
+      try {
+        const { data: sessionData } = await supabase.auth.getSession();
+        const storedId = await AsyncStorage.getItem('clientId');
+
+        if (!sessionData.session && !storedId) {
+          router.replace('/client/clientLog');
+          return;
+        }
+
+        if (sessionData.session?.user?.id && !storedId) {
+          await AsyncStorage.setItem('clientId', sessionData.session.user.id);
+        }
+      } catch (err) {
+        console.log('Auth check failed:', err);
+      }
+    };
+
+    ensureAuthenticated();
+
+    fetchFullName();
+    fetchTaskers();
+  }, [fetchFullName]);
+
+  const handleLogout = async () => {
+    try {
+      await supabase.auth.signOut();
+    } catch (err) {
+      console.log('Error signing out:', err);
+    }
+
+    try {
+      await AsyncStorage.multiRemove(['clientId', 'clientEmail', 'clientFullname']);
+    } catch (err) {
+      console.log('Error clearing client cache:', err);
+    }
+
+    setShowMenu(false);
+    router.replace('/client/clientLog');
+  };
+
+  return (
+    <View style={styles.screen}>
+      <ScrollView
+        style={styles.container}
+        contentContainerStyle={{ paddingBottom: 160 }}
+        showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#0C3A2D" />
+        }
+      >
+        {/* HEADER */}
+        <View style={styles.header}>
+          <TouchableOpacity onPress={() => setShowMenu(true)}>
+            <Ionicons name="menu" size={28} color="#0C3A2D" />
+          </TouchableOpacity>
+          <Text style={styles.headerTitle}>HOME</Text>
+          <TouchableOpacity onPress={() => setShowNotifs(true)}>
+            <Ionicons name="notifications-outline" size={28} color="#0C3A2D" />
+          </TouchableOpacity>
+        </View>
+
+        {/* GREETING + SEARCH */}
+        <View style={styles.greetingContainer}>
+          <Text style={styles.greeting}>HELLO THERE!</Text>
+          <Text style={styles.username}>
+            {loadingName ? 'Loading...' : username || 'User'}
+          </Text>
+
+          <View style={styles.searchContainer}>
+            <Feather name="search" size={20} color="#999" style={{ marginHorizontal: 8 }} />
+            <TextInput
+              placeholder="Search..."
+              style={styles.searchInput}
+              onPress={() => router.push("/search/search1")}
+            />
+            <Ionicons name="filter-outline" size={20} color="#0C3A2D" style={{ marginHorizontal: 8 }} />
+          </View>
+        </View>
+
+        {/* RECOMMENDED TASKERS */}
+        <View style={styles.section}>
+          <View style={styles.sectionHeader}>
+            <Text style={styles.sectionTitle}>Recommended Taskers</Text>
+            <TouchableOpacity>
+              <Text style={styles.viewAll} onPress={() => router.push("/nav/taskers")}>View all →</Text>
+            </TouchableOpacity>
+          </View>
+
+          <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+            {taskersRemote.length === 0 ? (
+              <View style={[styles.card, { justifyContent: 'center', alignItems: 'center' }]}>
+                <Text style={styles.cardDesc}>
+                  {loadingTaskers ? 'Loading taskers...' : 'No taskers found'}
+                </Text>
+              </View>
+            ) : (
+              taskersRemote.map((t, i) => {
+                const imgSource = t.profile_picture ? { uri: t.profile_picture } : plumber; // fallback image
+                return (
+                  <View key={t.id || i} style={styles.card}>
+                    <Image source={imgSource} style={styles.taskerImage} />
+                    <Text style={styles.cardName}>{t.name || 'Unnamed'}</Text>
+                    <Text style={styles.cardDesc}>{t.description || 'No description'}</Text>
+                    <Text style={styles.cardPrice}>
+                      PRICE: {t.price ? `${t.price} USD/HOUR` : 'N/A'}
+                    </Text>
+
+                    <TouchableOpacity
+                      style={styles.viewMoreBtn}
+                      onPress={() => {
+                        if (t.id) router.push({ pathname: "/nav/tasker/[id]", params: { id: t.id } });
+                      }}
+                    >
+                      <Text style={styles.viewMoreText}>VIEW MORE</Text>
+                    </TouchableOpacity>
+                  </View>
+                );
+              })
+            )}
+          </ScrollView>
+        </View>
+
+        {/* CATEGORIES */}
+        <View style={styles.section}>
+          <View style={styles.sectionHeader}>
+            <Text style={styles.sectionTitle}>Categories</Text>
+            <TouchableOpacity>
+              <Text style={styles.viewAll} onPress={() => router.push("/nav/nav2")}>View all →</Text>
+            </TouchableOpacity>
+          </View>
+
+          <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+            {categories.map((c, i) => (
+              <View key={i} style={styles.category}>
+                <Ionicons name={c.icon} size={28} color="#fff" onPress={() => router.push("/nav/nav2")} />
+                <Text style={styles.categoryText}>{c.name}</Text>
+              </View>
+            ))}
+          </ScrollView>
+        </View>
+
+        {/* POST SECTION */}
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>Taskers looking jobs</Text>
+          {posts.map((post, i) => (
+            <InstagramPost key={i} post={post} router={router} />
+          ))}
+        </View>
+      </ScrollView>
+
+      {/* Notifications */}
+      <Modal visible={showNotifs} transparent animationType="fade">
+        <TouchableOpacity
+          style={styles.notifScreen}
+          onPress={() => setShowNotifs(false)}
+          activeOpacity={1}
+        >
+          <BlurView intensity={80} tint="light" style={styles.notifListBox}>
+            <Text style={styles.notifTitle2}>Notifications</Text>
+            {notifications.map((n, index) => (
+              <TouchableOpacity
+                key={index}
+                style={styles.notifRow}
+                onPress={() => {
+                  setShowNotifs(false);
+                  if (n.avatar === ahmed) router.push("/messengerie/ahmed");
+                  else if (n.avatar === sara) router.push("/messengerie/sara");
+                }}
+              >
+                <Image source={n.avatar} style={styles.notifAvatar} />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.notifMsg2}>{n.msg}</Text>
+                  <Text style={styles.notifTime2}>{n.time}</Text>
+                </View>
+              </TouchableOpacity>
+            ))}
+          </BlurView>
+        </TouchableOpacity>
+      </Modal>
+
+      {/* Side Menu */}
+      <Modal visible={showMenu} transparent animationType="fade">
+        <TouchableOpacity
+          style={styles.drawerOverlay}
+          activeOpacity={1}
+          onPress={() => setShowMenu(false)}
+        >
+          <View style={styles.drawer}>
+            <View style={styles.drawerHeader}>
+              <View style={styles.avatarCircle}>
+                <Text style={styles.avatarText}>
+                  {(username || 'U').charAt(0).toUpperCase()}
+                </Text>
+              </View>
+              <View>
+                <Text style={styles.drawerName}>{username || 'Client'}</Text>
+                <Text style={styles.drawerEmail}>Signed in</Text>
+              </View>
+            </View>
+
+            <TouchableOpacity style={styles.drawerItem} onPress={() => setShowMenu(false)}>
+              <Ionicons name="person-circle-outline" size={22} color="#0C3A2D" />
+              <Text style={styles.drawerItemText}>Account</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity style={styles.drawerItem} onPress={handleLogout}>
+              <Ionicons name="log-out-outline" size={22} color="#0C3A2D" />
+              <Text style={styles.drawerItemText}>Log out</Text>
+            </TouchableOpacity>
+          </View>
+        </TouchableOpacity>
+      </Modal>
+      <BottomNavBar />
+    </View>
+  );
+}
+
+// Instagram Post Component
+const InstagramPost = ({ post, router }) => {
+  const [expanded, setExpanded] = useState(false);
+  const [currentIndex, setCurrentIndex] = useState(0);
+
+  const handleScroll = (event) => {
+    const index = Math.round(event.nativeEvent.contentOffset.x / width);
+    setCurrentIndex(index);
+  };
+
+  return (
+    <View style={styles.postContainer}>
+      <View style={styles.postHeader}>
+        <Image source={post.avatar} style={styles.postAvatar} />
+        <Text style={styles.postName}>{post.name}</Text>
+      </View>
+
+      <FlatList
+        data={post.images}
+        horizontal
+        pagingEnabled
+        showsHorizontalScrollIndicator={false}
+        keyExtractor={(_, index) => index.toString()}
+        onScroll={handleScroll}
+        scrollEventThrottle={16}
+        renderItem={({ item }) => <Image source={item} style={styles.postImage} />}
+      />
+
+      <Text style={styles.imageCounter}>{currentIndex + 1} / {post.images.length}</Text>
+
+      <Text style={styles.postDesc}>
+        {post.description.length > 100
+          ? expanded
+            ? post.description
+            : post.description.slice(0, 100) + "..."
+          : post.description}
+      </Text>
+
+      {post.description.length > 100 && (
+        <Text style={styles.seeMore} onPress={() => setExpanded(!expanded)}>
+          {expanded ? "See less" : "See more"}
+        </Text>
+      )}
+
+      <TouchableOpacity style={styles.hireBtn}>
+        <Text style={styles.hireText} onPress={() => router.push("/nav/nav2")}>Hire Now</Text>
+      </TouchableOpacity>
+    </View>
+  );
+};
+
+// ---- LOCAL DUMMY DATA ----
+const categories = [
+  { name: 'PLUMBING', icon: 'construct-outline' },
+  { name: 'CLEANING', icon: 'sparkles-outline' },
+  { name: 'HEALTH', icon: 'heart-outline' },
+  { name: 'CONSTRUCTION', icon: 'hammer-outline' },
+  { name: 'PAINTING', icon: 'color-palette-outline' },
+];
+
+const posts = [
+  { name: 'Ahmed Salem', avatar: ahmed, images: [p1, p2], description: 'Professional plumber offering services for residential and commercial projects.' },
+  { name: 'Sara Lee', avatar: sara, images: [p1, p2], description: 'I am looking for painting jobs in the downtown area...' },
+  { name: 'Mohamed Ali', avatar: ali, images: [p1, p2], description: 'Certified electrician available for installations, repairs, and maintenance.' },
+];
+
+const notifications = [
+  { msg: "Ahmed Salem is available this Sunday", time: "3 min ago", avatar: ahmed },
+  { msg: "Sahla sent you 1000 DA for your service", time: "10 min ago", avatar: ali },
+  { msg: "Your booking was completed successfully", time: "Yesterday", avatar: sara },
+  { msg: "you have recieved your task this week nice job", time: "Yesterday", avatar: l2 },
+];
+
+// --- Styles ---
+const styles = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: '#E6E6E6' },
+  container: { flex: 1, backgroundColor: '#E6E6E6', paddingHorizontal: 16, paddingTop: 40 },
+  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  headerTitle: { fontSize: 20, fontWeight: 'bold', color: '#0C3A2D' },
+  greetingContainer: { marginTop: 20 },
+  greeting: { fontSize: 12, color: '#444' },
+  username: { fontSize: 18, fontWeight: 'bold', color: '#0C3A2D' },
+  btnCatt: { backgroundColor: '#0C3A2D', borderRadius: 8, marginHorizontal: 10, marginTop: 6, alignItems: 'center', paddingVertical: 6 },
+  searchContainer: { flexDirection: 'row', backgroundColor: '#fff', borderRadius: 12, alignItems: 'center', marginTop: 10, paddingHorizontal: 5 },
+  searchInput: { flex: 1, height: 40, color: '#000' },
+  section: { marginTop: 25, marginBottom: 40 },
+  sectionHeader: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 10, alignItems: 'center' },
+  sectionTitle: { fontSize: 16, fontWeight: 'bold', color: '#0C3A2D' },
+  viewAll: { color: '#0C3A2D', fontWeight: '600' },
+  card: { backgroundColor: '#fff', borderRadius: 15, marginRight: 12, width: 180, paddingBottom: 10, overflow: 'hidden' },
+  taskerImage: { width: '100%', height: 120, borderTopLeftRadius: 15, borderTopRightRadius: 15 },
+  cardName: { fontWeight: 'bold', fontSize: 14, marginHorizontal: 10, marginTop: 5 },
+  cardDesc: { fontSize: 12, marginHorizontal: 10, color: '#555' },
+  cardPrice: { fontSize: 12, marginHorizontal: 10, color: '#0C3A2D', fontWeight: '600' },
+  viewMoreBtn: { backgroundColor: '#0C3A2D', borderRadius: 8, marginHorizontal: 10, marginTop: 6, alignItems: 'center', paddingVertical: 6 },
+  viewMoreText: { color: '#fff', fontWeight: '600' },
+  category: { backgroundColor: '#0C3A2D', borderRadius: 50, width: 70, height: 70, justifyContent: 'center', alignItems: 'center', marginRight: 10 },
+  categoryText: { color: '#fff', fontSize: 10, marginTop: 5, textAlign: 'center' },
+  postContainer: { backgroundColor: '#fff', borderRadius: 15, marginBottom: 20, marginTop: 15, overflow: 'hidden', position: 'relative' },
+  postHeader: { flexDirection: 'row', alignItems: 'center', padding: 10 },
+  postAvatar: { width: 40, height: 40, borderRadius: 20, marginRight: 10 },
+  postName: { fontWeight: 'bold', color: '#0C3A2D', fontSize: 14 },
+  postImage: { width: width - 32, height: 250, resizeMode: 'cover' },
+  imageCounter: { position: 'absolute', top: 70, right: 10, color: '#fff', fontWeight: 'bold', backgroundColor: 'rgba(0,0,0,0.3)', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 12 },
+  postDesc: { padding: 10, color: '#444' },
+  seeMore: { color: '#1a73e8', paddingHorizontal: 10, marginBottom: 10 },
+  hireBtn: { backgroundColor: '#FFBA00', marginHorizontal: 10, borderRadius: 8, paddingVertical: 10, alignItems: 'center', marginBottom: 10 },
+  hireText: { fontWeight: 'bold', color: '#fff' },
+  notifScreen: { flex: 1, backgroundColor: "rgba(0,0,0,0.15)", justifyContent: "flex-start", paddingTop: 60, paddingHorizontal: 10 },
+  notifListBox: { width: "100%", borderRadius: 20, overflow: "hidden", padding: 14 },
+  notifTitle2: { fontSize: 18, fontWeight: "bold", marginBottom: 12, color: "#0C3A2D", textAlign: "center" },
+  notifRow: { flexDirection: "row", alignItems: "center", backgroundColor: "rgba(255,255,255,0.65)", marginBottom: 10, borderRadius: 15, padding: 10 },
+  notifAvatar: { width: 40, height: 40, borderRadius: 20, marginRight: 12 },
+  notifMsg2: { fontWeight: "600", color: "#000", fontSize: 14 },
+  notifTime2: { fontSize: 11, color: "#5C5C5C", marginTop: 2 },
+  drawerOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.25)', flexDirection: 'row' },
+  drawer: { width: '70%', backgroundColor: '#fff', paddingTop: 60, paddingHorizontal: 18, paddingBottom: 30, borderTopRightRadius: 18, borderBottomRightRadius: 18 },
+  drawerHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 24, gap: 12 },
+  avatarCircle: { width: 46, height: 46, borderRadius: 23, backgroundColor: '#0C3A2D', alignItems: 'center', justifyContent: 'center' },
+  avatarText: { color: '#fff', fontSize: 18, fontWeight: 'bold' },
+  drawerName: { color: '#0C3A2D', fontSize: 16, fontWeight: 'bold' },
+  drawerEmail: { color: '#666', fontSize: 12 },
+  drawerItem: { flexDirection: 'row', alignItems: 'center', paddingVertical: 12, gap: 10 },
+  drawerItemText: { fontSize: 15, color: '#0C3A2D' },
+});

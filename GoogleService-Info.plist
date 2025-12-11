@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CLIENT_ID</key>
+	<string>106662466600-njvt9j8jt7a54au1hko8t81t6nm2bkdt.apps.googleusercontent.com</string>
+	<key>REVERSED_CLIENT_ID</key>
+	<string>com.googleusercontent.apps.106662466600-njvt9j8jt7a54au1hko8t81t6nm2bkdt</string>
+	<key>API_KEY</key>
+	<string>AIzaSyDveYS9T-LZBXZbjCsW4mVqlLtCmpFylIg</string>
+	<key>GCM_SENDER_ID</key>
+	<string>106662466600</string>
+	<key>PLIST_VERSION</key>
+	<string>1</string>
+	<key>BUNDLE_ID</key>
+	<string>com.galaxies.firebase</string>
+	<key>PROJECT_ID</key>
+	<string>sahal-93fe7</string>
+	<key>STORAGE_BUCKET</key>
+	<string>sahal-93fe7.firebasestorage.app</string>
+	<key>IS_ADS_ENABLED</key>
+	<false></false>
+	<key>IS_ANALYTICS_ENABLED</key>
+	<false></false>
+	<key>IS_APPINVITE_ENABLED</key>
+	<true></true>
+	<key>IS_GCM_ENABLED</key>
+	<true></true>
+	<key>IS_SIGNIN_ENABLED</key>
+	<true></true>
+	<key>GOOGLE_APP_ID</key>
+	<string>1:106662466600:ios:2f5933f3bac48ac647911d</string>
+</dict>
+</plist>
