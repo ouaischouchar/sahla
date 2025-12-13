@@ -1,7 +1,8 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { View, Text, TouchableOpacity, Image, StyleSheet, TextInput, ScrollView, Alert } from "react-native";
 import * as ImagePicker from "expo-image-picker";
 import { useRouter } from "expo-router";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import supabase from "../../config/supabaseClient";
 import { useAuthStore } from "../tasker/store"; 
 
@@ -13,8 +14,24 @@ export default function UploadScreen() {
 
   const router = useRouter();
 
-  // Get user ID from store
-  const userId = useAuthStore((state) => state.userId);
+  const taskerIdFromStore = useAuthStore((state) => state.taskerId);
+  const setTaskerId = useAuthStore((state) => state.setTaskerId);
+  const [taskerId, setTaskerIdState] = useState<string | null>(taskerIdFromStore);
+
+  useEffect(() => {
+    const loadId = async () => {
+      if (taskerIdFromStore) {
+        setTaskerIdState(taskerIdFromStore);
+        return;
+      }
+      const cached = await AsyncStorage.getItem("taskerId");
+      if (cached) {
+        setTaskerIdState(cached);
+        setTaskerId(cached);
+      }
+    };
+    loadId();
+  }, [taskerIdFromStore, setTaskerId]);
 
   const pickImage = async (setImage: (uri: string) => void) => {
     let result = await ImagePicker.launchImageLibraryAsync({
@@ -27,8 +44,8 @@ export default function UploadScreen() {
     }
   };
 
-  const uploadToSupabase = async (fileUri: string, bucket: string) => {
-    const fileName = `${Date.now()}.jpg`;
+  const uploadToSupabase = async (fileUri: string, bucket: string, prefix: string) => {
+    const fileName = `${prefix}-${Date.now()}.jpg`;
     const file = await fetch(fileUri);
     const blob = await file.blob();
 
@@ -48,24 +65,26 @@ export default function UploadScreen() {
       return;
     }
 
-    if (!userId) {
-      Alert.alert("Error", "User ID missing. Please log in again.");
+    if (!taskerId) {
+      Alert.alert("Error", "Tasker ID missing. Please log in again.");
       return;
     }
 
     try {
       // Upload images
-      const profileUrl = await uploadToSupabase(profilePic, "profile-pictures");
-      const idUrl = await uploadToSupabase(idPic, "id-pictures");
+      const profileUrl = await uploadToSupabase(profilePic, "profile-pictures", `tasker-${taskerId}-profile`);
+      const idUrl = await uploadToSupabase(idPic, "id-pictures", `tasker-${taskerId}-id`);
 
       // Insert into DB
-      const { error } = await supabase.from("taskers").insert({
-        user_id: userId,
-        category: category,
-        other: other,
-        profile_picture: profileUrl,
-        id_picture: idUrl,
-      });
+      const { error } = await supabase
+        .from("tasker")
+        .update({
+          category: category,
+          description: other,
+          profile_picture: profileUrl,
+          idpicture: idUrl,
+        })
+        .eq("id", taskerId);
 
       if (error) throw error;
 

@@ -1,9 +1,7 @@
 import { Feather, Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
-  Dimensions,
-  FlatList,
   Image,
   Modal,
   ScrollView,
@@ -13,137 +11,265 @@ import {
   TouchableOpacity,
   View,
   Alert,
+  ActivityIndicator,
 } from 'react-native';
 import { BlurView } from 'expo-blur';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import supabase from '../../config/supabaseClient';
+import { SvgUri } from 'react-native-svg';
 
-import BottomNavBar from '../../components/BottomNavBar';
-import ahmed from "../../assets/ahmed.jpg";
-import ali from "../../assets/ali.jpg";
-import painter from "../../assets/painter.jpg";
-import plumber from "../../assets/plumber.jpg";
-import sara from "../../assets/sara.avif";
-import trainer from "../../assets/trainer.jpg";
-import p1 from "../../assets/paint1.jpeg";
-import p2 from "../../assets/paint2.jpg";
-import l2 from "../../assets/logo2.png";
+import TaskerBottomNavBar from '../../components/TaskerBottomNavBar';
+import TaskerDrawer from '../../components/TaskerDrawer';
 
-const { width } = Dimensions.get('window');
+import ahmed from '../../assets/ahmed.jpg';
+import ali from '../../assets/ali.jpg';
+import sara from '../../assets/sara.avif';
+import l2 from '../../assets/logo2.png';
+
+type ClientPost = {
+  id: string;
+  title: string;
+  description: string;
+  imageUrl: string | null;
+};
 
 export default function Nav1() {
   const router = useRouter();
+
   const [showNotifs, setShowNotifs] = useState(false);
-  const [username, setUsername] = useState(''); // fullname
+  const [showMenu, setShowMenu] = useState(false);
+
+  const [username, setUsername] = useState('');
+  const [userEmail, setUserEmail] = useState('');
   const [loadingName, setLoadingName] = useState(true);
 
-  useEffect(() => {
-    const fetchFullName = async () => {
-      console.log('DEBUG-001: Starting fullname fetch');
+  const [categories, setCategories] = useState<
+    { id: string; name: string; logo: string | null; isSvg: boolean }[]
+  >([]);
+  const [categoriesLoading, setCategoriesLoading] = useState(false);
+  const [categoriesError, setCategoriesError] = useState('');
 
-      try {
-        const { data: { user }, error: userError } = await supabase.auth.getUser();
+  const [clientPosts, setClientPosts] = useState<ClientPost[]>([]);
+  const [clientPostsLoading, setClientPostsLoading] = useState(false);
+  const [clientPostsError, setClientPostsError] = useState('');
+  const [expandedPosts, setExpandedPosts] = useState<Record<string, boolean>>({});
 
-        if (userError) {
-          console.log('DEBUG-002: Error getting current user:', userError.message);
-        } else {
-          console.log('DEBUG-003: User session found:', user);
-        }
+  const categoryLogoColor = '#fff';
 
-        let userId = user?.id;
-        const storedId = await AsyncStorage.getItem('taskerId');
-        const storedEmail = await AsyncStorage.getItem('taskerEmail');
-        const cachedFullname = await AsyncStorage.getItem('taskerFullname');
+  /* -------------------- CATEGORY HELPERS -------------------- */
 
-        console.log('DEBUG-004: Stored values:', { storedId, storedEmail, cachedFullname });
+  const resolveCategoryLogo = (value: string | null) => {
+    if (!value) return null;
+    if (/^https?:\/\//i.test(value)) return value;
 
-        if (!userId && storedId) {
-          console.log('DEBUG-005: No session userId, using storedId instead');
-          userId = storedId;
-        }
+    const cleaned = value.replace(/^rtasker\//i, '').replace(/^\/+/, '');
+    const { data } = supabase.storage.from('rtasker').getPublicUrl(cleaned);
+    return data?.publicUrl || null;
+  };
 
-        if (cachedFullname) {
-          console.log('DEBUG-006: Loaded fullname from cache:', cachedFullname);
-          setUsername(cachedFullname);
-        }
+  const decorateLogo = (value: string | null) => {
+    const resolved = resolveCategoryLogo(value);
+    const isSvg = resolved?.toLowerCase().includes('.svg') ?? false;
+    return { resolved, isSvg };
+  };
 
-        const userEmail = user?.email ?? storedEmail ?? null;
+  /* -------------------- POST HELPERS -------------------- */
 
-        if (!userId) {
-          console.log('DEBUG-007: No usable userId found. Cannot fetch fullname.');
-          setLoadingName(false);
-          return;
-        }
+  const resolveClientPicture = (value: string | null) => {
+    if (!value) return null;
+    if (/^https?:\/\//i.test(value)) return value;
 
-        console.log('DEBUG-008: Fetching fullname via Supabase tasker table using ID:', userId);
+    const cleaned = value
+      .replace(/^https?:\/\/[^/]+\/storage\/v1\/object\/public\/post\//i, '')
+      .replace(/^postpictures\//i, '')
+      .replace(/^post\//i, '')
+      .replace(/^\/+/, '');
 
-        // Query 1 — lookup by ID
-        const { data, error } = await supabase
-          .from('tasker')
-          .select('fullname, email, id')
-          .eq('id', userId)
-          .maybeSingle();
+    const { data } = supabase.storage.from('post').getPublicUrl(cleaned);
+    return data?.publicUrl ?? null;
+  };
 
-        console.log('DEBUG-009: Result from ID lookup:', data, 'Error:', error?.message);
+  /* -------------------- FETCH TASKER NAME -------------------- */
 
-        let fullnameRow = data;
+  const fetchFullName = useCallback(async () => {
+    setLoadingName(true);
+    try {
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      const storedId = await AsyncStorage.getItem('taskerId');
+      const storedEmail = await AsyncStorage.getItem('taskerEmail');
+      const cachedName = await AsyncStorage.getItem('taskerName');
 
-        // If not found by ID → try searching by email
-        if (!fullnameRow && userEmail) {
-          console.log('DEBUG-010: ID lookup failed — trying email lookup for:', userEmail);
+      if (cachedName) setUsername(cachedName);
+      if (storedEmail) setUserEmail(storedEmail);
 
-          const { data: byEmail, error: emailErr } = await supabase
-            .from('tasker')
-            .select('fullname, email, id')
-            .eq('email', userEmail)
-            .maybeSingle();
-
-          console.log('DEBUG-011: Result from email lookup:', byEmail, 'Error:', emailErr?.message);
-
-          if (!emailErr) fullnameRow = byEmail;
-        }
-
-        // If we successfully found a fullname
-        if (fullnameRow?.fullname) {
-          console.log('DEBUG-012: SUCCESS — fetched fullname:', fullnameRow.fullname);
-
-          setUsername(fullnameRow.fullname);
-
-          await AsyncStorage.setItem('taskerFullname', fullnameRow.fullname);
-          if (fullnameRow.id) await AsyncStorage.setItem('taskerId', fullnameRow.id);
-          if (fullnameRow.email) await AsyncStorage.setItem('taskerEmail', fullnameRow.email);
-        } else {
-          console.log('DEBUG-013: FAILED — fullnameRow is empty. userId:', userId, 'email:', userEmail);
-        }
-      } catch (err) {
-        console.log('DEBUG-999: Unexpected error fetching fullname:', err);
-        Alert.alert('Error', 'Unexpected error fetching username');
-      } finally {
-        console.log('DEBUG-014: Finished fullname fetch');
+      const userId = user?.id || storedId;
+      if (!userId) {
         setLoadingName(false);
+        return;
+      }
+
+      const { data } = await supabase
+        .from('tasker')
+        .select('name, email')
+        .eq('id', userId)
+        .maybeSingle();
+
+      if (data?.name) {
+        setUsername(data.name);
+        if (data.email) setUserEmail(data.email);
+
+        await AsyncStorage.multiSet([
+          ['taskerName', data.name],
+          ['taskerFullname', data.name],
+          ['taskerId', userId],
+          ['taskerEmail', data.email || storedEmail || ''],
+        ]);
+      }
+    } catch (err) {
+      Alert.alert('Error', 'Failed to load user info');
+    } finally {
+      setLoadingName(false);
+    }
+  }, []);
+
+  /* -------------------- FETCH CATEGORIES -------------------- */
+
+  const fetchCategories = useCallback(async (limit?: number) => {
+    setCategoriesLoading(true);
+    setCategoriesError('');
+
+    try {
+      const query = supabase.from('category').select('id, category, logo');
+      const { data, error } = limit ? await query.limit(limit) : await query;
+
+      if (error) {
+        setCategoriesError('Unable to load categories');
+        setCategories([]);
+        return;
+      }
+
+      const mapped = (data || []).map((item, idx) => {
+        const logoInfo = decorateLogo(item.logo);
+        return {
+          id: item.id || `${idx}`,
+          name: item.category || 'Category',
+          logo: logoInfo.resolved,
+          isSvg: logoInfo.isSvg,
+        };
+      });
+
+      setCategories(mapped);
+    } catch {
+      setCategoriesError('Unable to load categories');
+      setCategories([]);
+    } finally {
+      setCategoriesLoading(false);
+    }
+  }, []);
+
+  /* -------------------- FETCH CLIENT POSTS -------------------- */
+
+  const fetchClientPosts = useCallback(async () => {
+    setClientPostsLoading(true);
+    setClientPostsError('');
+
+    try {
+      console.log('Fetching client posts from Supabase...');
+      const { data: sessionData } = await supabase.auth.getSession();
+      console.log('Current session user =>', sessionData.session?.user?.id ?? 'none');
+
+      const { data, error } = await supabase
+        .from('clientpost')
+        .select('id, title, description, pictures, client_id', { count: 'exact' })
+        .order('id', { ascending: false });
+
+      console.log('clientpost response =>', {
+        count: data?.length ?? 0,
+        error,
+        sample: data?.slice?.(0, 2) ?? data,
+      });
+
+      if (error) {
+        setClientPostsError(`Unable to load client posts: ${error.message}`);
+        setClientPosts([]);
+        return;
+      }
+
+      const mapped: ClientPost[] =
+        data?.map((item: any, idx: number) => ({
+          id: item.id || `${idx}`,
+          title: item.title || 'Client request',
+          description: item.description || '',
+          imageUrl: resolveClientPicture(item.pictures ?? null),
+        })) ?? [];
+
+      setClientPosts(mapped);
+    } catch {
+      console.log('clientpost fetch threw an exception');
+      setClientPostsError('Unable to load client posts');
+      setClientPosts([]);
+    } finally {
+      setClientPostsLoading(false);
+    }
+  }, []);
+
+  /* -------------------- AUTH CHECK -------------------- */
+
+  useEffect(() => {
+    const ensureAuthenticated = async () => {
+      const { data } = await supabase.auth.getSession();
+      const storedId = await AsyncStorage.getItem('taskerId');
+
+      if (!data.session && !storedId) {
+        router.replace('/tasker/taskLog');
+        return;
       }
     };
 
+    ensureAuthenticated();
     fetchFullName();
-  }, []);
+    fetchCategories(5);
+    fetchClientPosts();
+  }, [fetchFullName, fetchCategories, fetchClientPosts, router]);
+
+  /* -------------------- LOGOUT -------------------- */
+
+  const handleLogout = async () => {
+    await supabase.auth.signOut();
+    await AsyncStorage.multiRemove([
+      'taskerId',
+      'taskerEmail',
+      'taskerFullname',
+      'taskerName',
+      'taskerPhone',
+    ]);
+    setShowMenu(false);
+    router.replace('/tasker/taskLog');
+  };
+
+  /* -------------------- UI -------------------- */
 
   return (
     <View style={styles.screen}>
       <ScrollView
         style={styles.container}
-        contentContainerStyle={{ paddingBottom: 160 }}
+        contentContainerStyle={{ paddingBottom: 200 }}
         showsVerticalScrollIndicator={false}
       >
         {/* HEADER */}
         <View style={styles.header}>
-          <Ionicons name="menu" size={28} color="#0C3A2D" />
+          <TouchableOpacity onPress={() => setShowMenu(true)}>
+            <Ionicons name="menu" size={28} color="#0C3A2D" />
+          </TouchableOpacity>
           <Text style={styles.headerTitle}>HOME</Text>
           <TouchableOpacity onPress={() => setShowNotifs(true)}>
             <Ionicons name="notifications-outline" size={28} color="#0C3A2D" />
           </TouchableOpacity>
         </View>
 
-        {/* GREETING + SEARCH */}
+        {/* GREETING */}
         <View style={styles.greetingContainer}>
           <Text style={styles.greeting}>HELLO THERE!</Text>
           <Text style={styles.username}>
@@ -155,66 +281,128 @@ export default function Nav1() {
             <TextInput
               placeholder="Search..."
               style={styles.searchInput}
-              onPress={() => router.push("/search/search1")}
+              onPress={() => router.push('/search/search1')}
             />
             <Ionicons name="filter-outline" size={20} color="#0C3A2D" style={{ marginHorizontal: 8 }} />
           </View>
-        </View>
-
-        {/* RECOMMENDED TASKERS */}
-        <View style={styles.section}>
-          <View style={styles.sectionHeader}>
-            <Text style={styles.sectionTitle}>Recommended Taskers</Text>
-            <TouchableOpacity>
-              <Text style={styles.viewAll} onPress={() => router.push("/recom/nav2")}>View all →</Text>
-            </TouchableOpacity>
-          </View>
-
-          <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-            {taskers.map((t, i) => (
-              <View key={i} style={styles.card}>
-                <Image source={t.image} style={styles.taskerImage} />
-                <Text style={styles.cardName}>{t.name}</Text>
-                <Text style={styles.cardDesc}>{t.desc}</Text>
-                <Text style={styles.cardPrice}>PRICE: {t.price}</Text>
-
-                <TouchableOpacity style={styles.viewMoreBtn}>
-                  <Text style={styles.viewMoreText} onPress={() => router.push("/nav/nav2")}>VIEW MORE</Text>
-                </TouchableOpacity>
-              </View>
-            ))}
-          </ScrollView>
         </View>
 
         {/* CATEGORIES */}
         <View style={styles.section}>
           <View style={styles.sectionHeader}>
             <Text style={styles.sectionTitle}>Categories</Text>
-            <TouchableOpacity>
-              <Text style={styles.viewAll} onPress={() => router.push("/nav/nav2")}>View all →</Text>
-            </TouchableOpacity>
+            <Text
+              style={styles.viewAll}
+              onPress={() => router.push('/nav/categories')}
+            >
+              View all
+            </Text>
           </View>
 
           <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-            {categories.map((c, i) => (
-              <View key={i} style={styles.category}>
-                <Ionicons name={c.icon} size={28} color="#fff" onPress={() => router.push("/nav/nav2")} />
-                <Text style={styles.categoryText}>{c.name}</Text>
+            {categoriesLoading ? (
+              <View style={styles.categoryLoadingBox}>
+                <ActivityIndicator color="#0C3A2D" />
+                <Text style={styles.categoryLoadingText}>Loading...</Text>
               </View>
-            ))}
+            ) : categoriesError ? (
+              <Text style={styles.categoryLoadingText}>{categoriesError}</Text>
+            ) : (
+              categories.map((c) => (
+                <View key={c.id} style={styles.category}>
+                  {c.logo ? (
+                    c.isSvg ? (
+                      <SvgUri uri={c.logo} width={30} height={30} fill={categoryLogoColor} />
+                    ) : (
+                      <Image
+                        source={{ uri: c.logo }}
+                        style={[styles.categoryLogo, { tintColor: categoryLogoColor }]}
+                      />
+                    )
+                  ) : (
+                    <Ionicons name="grid-outline" size={28} color="#fff" />
+                  )}
+                  <Text style={styles.categoryText}>{c.name}</Text>
+                </View>
+              ))
+            )}
           </ScrollView>
         </View>
 
-        {/* POST SECTION */}
+        {/* CLIENT POSTS */}
         <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Taskers looking jobs</Text>
-          {posts.map((post, i) => (
-            <InstagramPost key={i} post={post} router={router} />
-          ))}
+          <View style={styles.sectionHeader}>
+            <Text style={styles.sectionTitle}>Clients need help</Text>
+          </View>
+
+          {clientPostsLoading ? (
+            <View style={styles.categoryLoadingBox}>
+              <ActivityIndicator color="#0C3A2D" />
+              <Text style={styles.categoryLoadingText}>Loading requests...</Text>
+            </View>
+          ) : clientPostsError ? (
+            <Text style={styles.categoryLoadingText}>{clientPostsError}</Text>
+          ) : clientPosts.length === 0 ? (
+            <Text style={styles.categoryLoadingText}>No requests yet.</Text>
+          ) : (
+            clientPosts.map((post) => {
+              const isExpanded = !!expandedPosts[post.id];
+              const text = post.description || 'No description provided.';
+              const limit = 120;
+              const isLong = text.length > limit;
+              const displayText = isExpanded || !isLong ? text : `${text.slice(0, limit).trim()}...`;
+
+              return (
+                <View key={post.id} style={styles.clientCard}>
+                  <View style={styles.clientHeader}>
+                    <View style={styles.clientAvatar}>
+                      <Ionicons name="person" size={16} color="#fff" />
+                    </View>
+                    <View style={styles.clientHeaderInfo}>
+                      <Text style={styles.clientName}>Client request</Text>
+                      <Text style={styles.clientSub}>Needs help</Text>
+                    </View>
+                  </View>
+
+                  {post.imageUrl ? (
+                    <Image source={{ uri: post.imageUrl }} style={styles.clientImage} resizeMode="cover" />
+                  ) : (
+                    <View style={[styles.clientImage, styles.clientImagePlaceholder]}>
+                      <Ionicons name="image-outline" size={28} color="#9CA3AF" />
+                    </View>
+                  )}
+
+                  <View style={styles.clientBody}>
+                    <Text style={styles.clientTitle}>{post.title}</Text>
+                    <Text style={styles.clientDesc}>
+                      {displayText}{' '}
+                      {isLong ? (
+                        <Text
+                          style={styles.showMore}
+                          onPress={() =>
+                            setExpandedPosts((prev) => ({ ...prev, [post.id]: !prev[post.id] }))
+                          }
+                        >
+                          {isExpanded ? 'show less' : 'show more'}
+                        </Text>
+                      ) : null}
+                    </Text>
+
+                    <TouchableOpacity
+                      style={styles.applyBtn}
+                      onPress={() => router.push(`/postdetails?id=${post.id}`)}
+                    >
+                      <Text style={styles.applyBtnText}>APPLY NOW</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              );
+            })
+          )}
         </View>
       </ScrollView>
 
-      {/* Notifications */}
+      {/* NOTIFICATIONS */}
       <Modal visible={showNotifs} transparent animationType="fade">
         <TouchableOpacity
           style={styles.notifScreen}
@@ -223,150 +411,122 @@ export default function Nav1() {
         >
           <BlurView intensity={80} tint="light" style={styles.notifListBox}>
             <Text style={styles.notifTitle2}>Notifications</Text>
-            {notifications.map((n, index) => (
-              <TouchableOpacity
-                key={index}
-                style={styles.notifRow}
-                onPress={() => {
-                  setShowNotifs(false);
-                  if (n.avatar === ahmed) router.push("/messengerie/ahmed");
-                  else if (n.avatar === sara) router.push("/messengerie/sara");
-                }}
-              >
+            {notifications.map((n, i) => (
+              <View key={i} style={styles.notifRow}>
                 <Image source={n.avatar} style={styles.notifAvatar} />
-                <View style={{ flex: 1 }}>
+                <View>
                   <Text style={styles.notifMsg2}>{n.msg}</Text>
                   <Text style={styles.notifTime2}>{n.time}</Text>
                 </View>
-              </TouchableOpacity>
+              </View>
             ))}
           </BlurView>
         </TouchableOpacity>
       </Modal>
-      <BottomNavBar />
+
+      <TaskerDrawer
+        visible={showMenu}
+        username={username || 'Tasker'}
+        email={userEmail || 'Signed in'}
+        onClose={() => setShowMenu(false)}
+        onLogout={handleLogout}
+      />
+
+      <TaskerBottomNavBar />
     </View>
   );
 }
 
-// Instagram Post Component
-const InstagramPost = ({ post, router }) => {
-  const [expanded, setExpanded] = useState(false);
-  const [currentIndex, setCurrentIndex] = useState(0);
-
-  const handleScroll = (event) => {
-    const index = Math.round(event.nativeEvent.contentOffset.x / width);
-    setCurrentIndex(index);
-  };
-
-  return (
-    <View style={styles.postContainer}>
-      <View style={styles.postHeader}>
-        <Image source={post.avatar} style={styles.postAvatar} />
-        <Text style={styles.postName}>{post.name}</Text>
-      </View>
-
-      <FlatList
-        data={post.images}
-        horizontal
-        pagingEnabled
-        showsHorizontalScrollIndicator={false}
-        keyExtractor={(_, index) => index.toString()}
-        onScroll={handleScroll}
-        scrollEventThrottle={16}
-        renderItem={({ item }) => <Image source={item} style={styles.postImage} />}
-      />
-
-      <Text style={styles.imageCounter}>{currentIndex + 1} / {post.images.length}</Text>
-
-      <Text style={styles.postDesc}>
-        {post.description.length > 100
-          ? expanded
-            ? post.description
-            : post.description.slice(0, 100) + "..."
-          : post.description}
-      </Text>
-
-      {post.description.length > 100 && (
-        <Text style={styles.seeMore} onPress={() => setExpanded(!expanded)}>
-          {expanded ? "See less" : "See more"}
-        </Text>
-      )}
-
-      <TouchableOpacity style={styles.hireBtn}>
-        <Text style={styles.hireText} onPress={() => router.push("/nav/nav2")}>Hire Now</Text>
-      </TouchableOpacity>
-    </View>
-  );
-};
-
-// ---- LOCAL DUMMY DATA ----
-const taskers = [
-  { name: 'Hassan', desc: 'Certified Plumber', price: '30 USD/HOUR', image: plumber },
-  { name: 'Alex Chen', desc: 'Personal Trainer', price: '100 USD/HOUR', image: trainer },
-  { name: 'Ahmed Feroun', desc: 'Certified Painter', price: '30 USD/HOUR', image: painter },
-];
-
-const categories = [
-  { name: 'PLUMBING', icon: 'construct-outline' },
-  { name: 'CLEANING', icon: 'sparkles-outline' },
-  { name: 'HEALTH', icon: 'heart-outline' },
-  { name: 'CONSTRUCTION', icon: 'hammer-outline' },
-  { name: 'PAINTING', icon: 'color-palette-outline' },
-];
-
-const posts = [
-  { name: 'Ahmed Salem', avatar: ahmed, images: [p1, p2], description: 'Professional plumber offering services for residential and commercial projects.' },
-  { name: 'Sara Lee', avatar: sara, images: [p1, p2], description: 'I am looking for painting jobs in the downtown area...' },
-  { name: 'Mohamed Ali', avatar: ali, images: [p1, p2], description: 'Certified electrician available for installations, repairs, and maintenance.' },
-];
+/* -------------------- NOTIFICATIONS -------------------- */
 
 const notifications = [
-  { msg: "Ahmed Salem is available this Sunday", time: "3 min ago", avatar: ahmed },
-  { msg: "Sahla sent you 1000 DA for your service", time: "10 min ago", avatar: ali },
-  { msg: "Your booking was completed successfully", time: "Yesterday", avatar: sara },
-  { msg: "you have recieved your task this week nice job", time: "Yesterday", avatar: l2 },
+  { msg: 'Ahmed Salem is available this Sunday', time: '3 min ago', avatar: ahmed },
+  { msg: 'Sahla sent you 1000 DA for your service', time: '10 min ago', avatar: ali },
+  { msg: 'Your booking was completed successfully', time: 'Yesterday', avatar: sara },
+  { msg: 'Weekly task received', time: 'Yesterday', avatar: l2 },
 ];
 
-// --- Styles ---
+/* -------------------- STYLES -------------------- */
+
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: '#E6E6E6' },
-  container: { flex: 1, backgroundColor: '#E6E6E6', paddingHorizontal: 16, paddingTop: 40 },
+  container: { paddingHorizontal: 16, paddingTop: 40 },
   header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   headerTitle: { fontSize: 20, fontWeight: 'bold', color: '#0C3A2D' },
   greetingContainer: { marginTop: 20 },
   greeting: { fontSize: 12, color: '#444' },
   username: { fontSize: 18, fontWeight: 'bold', color: '#0C3A2D' },
-  btnCatt: { backgroundColor: '#0C3A2D', borderRadius: 8, marginHorizontal: 10, marginTop: 6, alignItems: 'center', paddingVertical: 6 },
-  searchContainer: { flexDirection: 'row', backgroundColor: '#fff', borderRadius: 12, alignItems: 'center', marginTop: 10, paddingHorizontal: 5 },
-  searchInput: { flex: 1, height: 40, color: '#000' },
-  section: { marginTop: 25, marginBottom: 40 },
-  sectionHeader: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 10, alignItems: 'center' },
+  searchContainer: {
+    flexDirection: 'row',
+    backgroundColor: '#fff',
+    borderRadius: 12,
+    alignItems: 'center',
+    marginTop: 10,
+  },
+  searchInput: { flex: 1, height: 40 },
+  section: { marginTop: 30 },
+  sectionHeader: { flexDirection: 'row', justifyContent: 'space-between' },
   sectionTitle: { fontSize: 16, fontWeight: 'bold', color: '#0C3A2D' },
   viewAll: { color: '#0C3A2D', fontWeight: '600' },
-  card: { backgroundColor: '#fff', borderRadius: 15, marginRight: 12, width: 180, paddingBottom: 10, overflow: 'hidden' },
-  taskerImage: { width: '100%', height: 120, borderTopLeftRadius: 15, borderTopRightRadius: 15 },
-  cardName: { fontWeight: 'bold', fontSize: 14, marginHorizontal: 10, marginTop: 5 },
-  cardDesc: { fontSize: 12, marginHorizontal: 10, color: '#555' },
-  cardPrice: { fontSize: 12, marginHorizontal: 10, color: '#0C3A2D', fontWeight: '600' },
-  viewMoreBtn: { backgroundColor: '#0C3A2D', borderRadius: 8, marginHorizontal: 10, marginTop: 6, alignItems: 'center', paddingVertical: 6 },
-  viewMoreText: { color: '#fff', fontWeight: '600' },
-  category: { backgroundColor: '#0C3A2D', borderRadius: 50, width: 70, height: 70, justifyContent: 'center', alignItems: 'center', marginRight: 10 },
-  categoryText: { color: '#fff', fontSize: 10, marginTop: 5, textAlign: 'center' },
-  postContainer: { backgroundColor: '#fff', borderRadius: 15, marginBottom: 20, marginTop: 15, overflow: 'hidden', position: 'relative' },
-  postHeader: { flexDirection: 'row', alignItems: 'center', padding: 10 },
-  postAvatar: { width: 40, height: 40, borderRadius: 20, marginRight: 10 },
-  postName: { fontWeight: 'bold', color: '#0C3A2D', fontSize: 14 },
-  postImage: { width: width - 32, height: 250, resizeMode: 'cover' },
-  imageCounter: { position: 'absolute', top: 70, right: 10, color: '#fff', fontWeight: 'bold', backgroundColor: 'rgba(0,0,0,0.3)', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 12 },
-  postDesc: { padding: 10, color: '#444' },
-  seeMore: { color: '#1a73e8', paddingHorizontal: 10, marginBottom: 10 },
-  hireBtn: { backgroundColor: '#FFBA00', marginHorizontal: 10, borderRadius: 8, paddingVertical: 10, alignItems: 'center', marginBottom: 10 },
-  hireText: { fontWeight: 'bold', color: '#fff' },
-  notifScreen: { flex: 1, backgroundColor: "rgba(0,0,0,0.15)", justifyContent: "flex-start", paddingTop: 60, paddingHorizontal: 10 },
-  notifListBox: { width: "100%", borderRadius: 20, overflow: "hidden", padding: 14 },
-  notifTitle2: { fontSize: 18, fontWeight: "bold", marginBottom: 12, color: "#0C3A2D", textAlign: "center" },
-  notifRow: { flexDirection: "row", alignItems: "center", backgroundColor: "rgba(255,255,255,0.65)", marginBottom: 10, borderRadius: 15, padding: 10 },
-  notifAvatar: { width: 40, height: 40, borderRadius: 20, marginRight: 12 },
-  notifMsg2: { fontWeight: "600", color: "#000", fontSize: 14 },
-  notifTime2: { fontSize: 11, color: "#5C5C5C", marginTop: 2 },
+  category: {
+    backgroundColor: '#0C3A2D',
+    borderRadius: 50,
+    width: 70,
+    height: 70,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginRight: 10,
+  },
+  categoryText: { color: '#fff', fontSize: 10, marginTop: 5 },
+  categoryLogo: { width: 30, height: 30 },
+  categoryLoadingBox: { flexDirection: 'row', alignItems: 'center' },
+  categoryLoadingText: { marginLeft: 8, color: '#0C3A2D' },
+  notifScreen: { flex: 1, backgroundColor: 'rgba(0,0,0,0.15)', paddingTop: 60 },
+  notifListBox: { margin: 10, borderRadius: 20, padding: 14 },
+  notifTitle2: { fontSize: 18, fontWeight: 'bold', textAlign: 'center' },
+  notifRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 10 },
+  notifAvatar: { width: 40, height: 40, borderRadius: 20, marginRight: 10 },
+  notifMsg2: { fontWeight: '600' },
+  notifTime2: { fontSize: 11, color: '#666' },
+
+  clientCard: {
+    backgroundColor: '#fff',
+    borderRadius: 16,
+    overflow: 'hidden',
+    marginBottom: 16,
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+  },
+  clientHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    backgroundColor: '#F3F4F6',
+  },
+  clientHeaderInfo: { marginLeft: 10 },
+  clientAvatar: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: '#0C3A2D',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  clientName: { fontWeight: '700', color: '#0C3A2D' },
+  clientSub: { color: '#6B7280', fontSize: 12 },
+  clientImage: { width: '100%', height: 220, backgroundColor: '#E5E7EB' },
+  clientImagePlaceholder: { alignItems: 'center', justifyContent: 'center' },
+  clientBody: { padding: 14 },
+  clientTitle: { fontSize: 16, fontWeight: '700', color: '#0C3A2D', marginBottom: 4 },
+  clientDesc: { color: '#4B5563', lineHeight: 20, marginBottom: 10 },
+  showMore: { color: '#0C3A2D', fontWeight: '700' },
+  applyBtn: {
+    marginTop: 6,
+    backgroundColor: '#FBBF24',
+    borderRadius: 12,
+    paddingVertical: 12,
+    alignItems: 'center',
+  },
+  applyBtnText: { color: '#0C3A2D', fontWeight: '800', fontSize: 15, letterSpacing: 0.5 },
 });

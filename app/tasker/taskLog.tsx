@@ -1,5 +1,12 @@
 import React, { useState } from "react";
-import { View, Text, TextInput, TouchableOpacity, Image, StyleSheet } from "react-native";
+import {
+  View,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  Image,
+  StyleSheet,
+} from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -9,124 +16,95 @@ export default function TaskerLog() {
   const [showPassword, setShowPassword] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [emailError, setEmailError] = useState("");
-  const [passwordError, setPasswordError] = useState("");
 
   const router = useRouter();
 
   const handleLogin = async () => {
-    console.log("Trying to log in...");
-
-    setEmailError("");
-    setPasswordError("");
-
-    const { data, error } = await supabase.auth.signInWithPassword({
-      email: email.trim(),
-      password,
-    });
-
-    if (error) {
-      console.log("Login failed:", error.message);
-
-      if (error.message.includes("Invalid login") || error.message.includes("Invalid email or password")) {
-        if (!email && !password) {
-          alert("Fill all input fields");
-        } else if (!email) {
-          alert("Email is required");
-        } else if (!password) {
-          alert("Password is required");
-        } else {
-          alert("Wrong email or password, try again");
-        }
-      }
-
+    if (!email || !password) {
+      alert("Email and password are required");
       return;
     }
 
-    const userId = data.user?.id;
+    console.log("DEBUG-001: Trying to log in tasker");
 
-    if (userId) {
-      try {
-        await AsyncStorage.multiSet([
-          ["taskerId", userId],
-          ["taskerEmail", data.user?.email ?? ""],
-        ]);
-      } catch (storageError) {
-        console.log("Unable to cache taskerid locally:", storageError);
-      }
+    // 1️⃣ AUTH LOGIN
+    const { data: authData, error: authError } =
+      await supabase.auth.signInWithPassword({
+        email: email.trim(),
+        password,
+      });
 
-      console.log("Auth user id:", userId, "email:", data.user?.email);
-
-      // -------- FETCH CLIENT BY ID ----------
-      const { data: taskerRow, error: taskerError } = await supabase
-        .from("tasker")
-        .select("id, email, phone, fullname")
-        .eq("id", userId)
-        .maybeSingle();
-
-      let finalTasker = null;
-
-      if (taskerError) {
-        console.log("Error fetching tasker by id:", taskerError.message);
-      } else if (taskerRow) {
-        finalTasker = taskerRow;
-        console.log("Tasker table record (by id):", JSON.stringify(taskerRow, null, 2));
-      } else {
-        console.log("No tasker row found by id; trying by email...");
-
-        // -------- FETCH CLIENT BY EMAIL ----------
-        const { data: clientByEmail, error: emailError } = await supabase
-          .from("tasker")
-          .select("id, email, phone, fullname")
-          .eq("email", data.user?.email ?? "")
-          .limit(1)
-          .maybeSingle();
-
-        if (emailError) {
-          console.log("Error fetching tasker by email:", emailError.message);
-        } else {
-          finalTasker = clientByEmail;
-          console.log("Tasker table record (by email):", JSON.stringify(clientByEmail, null, 2));
-        }
-      }
-
-      // ----------- DEBUG: PRINT EVERYTHING ----------
-      console.log("----- tasker DEBUG START -----");
-      console.log("User email used for login:", data.user?.email);
-      console.log("Raw tasker object:", finalTasker);
-
-      if (finalTasker) {
-        console.log("Tasker ID:", finalTasker.id);
-        console.log("Tasker Email:", finalTasker.email);
-        console.log("Tasker Phone:", finalTasker.phone);
-        console.log("Tasker FullName:", finalTasker.fullname);
-
-        try {
-          if (finalTasker.id) {
-            await AsyncStorage.setItem("taskerId", finalTasker.id);
-          }
-          if (finalTasker.fullname) {
-            await AsyncStorage.setItem("taskerFullname", finalTasker.fullname);
-          }
-        } catch (cacheError) {
-          console.log("Unable to cache tasker profile locally:", cacheError);
-        }
-      } else {
-        console.log("No tasker record found in table!");
-      }
-      console.log("----- tasker DEBUG END -----");
-
-      // -------- PRINT FINAL FULL NAME --------
-      if (finalTasker?.fullname) {
-        console.log("FULL NAME:", finalTasker.fullname);
-      } else {
-        console.log("FULL NAME NOT FOUND");
-      }
-    } else {
-      console.log("Login succeeded but no user id returned");
+    if (authError) {
+      console.log("DEBUG-002: Login failed:", authError.message);
+      alert("Wrong email or password");
+      return;
     }
 
-    console.log("Login successful!");
+    const userId = authData.user?.id;
+    const userEmail = authData.user?.email;
+
+    if (!userId || !userEmail) {
+      alert("Login failed");
+      return;
+    }
+
+    console.log("DEBUG-003: Auth user id:", userId);
+
+    let taskerRow = null;
+
+    // 2️⃣ FETCH BY ID
+    console.log("DEBUG-004: Fetching tasker by ID");
+    const { data: byId, error: byIdError } = await supabase
+      .from("tasker")
+      .select("id, name, email, phone")
+      .eq("id", userId)
+      .maybeSingle();
+
+    console.log("DEBUG-005: Result from ID lookup:", byId, byIdError);
+
+    if (byId?.name) {
+      taskerRow = byId;
+    } else {
+      // 3️⃣ FALLBACK: FETCH BY EMAIL
+      console.log("DEBUG-006: ID lookup failed — trying email:", userEmail);
+
+      const { data: byEmail, error: byEmailError } = await supabase
+        .from("tasker")
+        .select("id, name, email, phone")
+        .eq("email", userEmail)
+        .maybeSingle();
+
+      console.log("DEBUG-007: Result from email lookup:", byEmail, byEmailError);
+
+      if (byEmail?.name) {
+        taskerRow = byEmail;
+      }
+    }
+
+    if (!taskerRow) {
+      console.log("DEBUG-008: FAILED — taskerRow empty");
+      alert("Tasker profile not found. Please complete signup.");
+      return;
+    }
+
+    console.log("DEBUG-009: SUCCESS — taskerRow:", taskerRow);
+
+    // 4️⃣ STORE TASKER DATA
+    try {
+      await AsyncStorage.multiSet([
+        ["taskerId", taskerRow.id],
+        ["taskerName", taskerRow.name],
+        ["taskerFullname", taskerRow.name],
+        ["taskerEmail", taskerRow.email ?? ""],
+        ["taskerPhone", taskerRow.phone ?? ""],
+      ]);
+    } catch (e) {
+      console.log("DEBUG-010: AsyncStorage error:", e);
+    }
+
+    console.log("DEBUG-011: Tasker data stored successfully");
+
+    // 5️⃣ NAVIGATE
     router.push("/nav/nav2");
   };
 
@@ -140,35 +118,25 @@ export default function TaskerLog() {
       <Text style={styles.title}>SAHLA</Text>
 
       <View style={styles.form}>
-        <Text style={styles.label}>Email/Phone</Text>
+        <Text style={styles.label}>Email</Text>
         <TextInput
-          style={[
-            styles.input,
-            emailError ? { borderWidth: 1, borderColor: "red" } : null,
-          ]}
+          style={styles.input}
           placeholder="Enter your email"
           placeholderTextColor="rgba(255,255,255,0.6)"
+          autoCapitalize="none"
           value={email}
-          onChangeText={(text) => {
-            setEmail(text);
-            setEmailError("");
-          }}
+          onChangeText={setEmail}
         />
 
         <Text style={styles.label}>Password</Text>
-        <View
-          style={[
-            styles.passwordContainer,
-            passwordError ? { borderWidth: 1, borderColor: "red" } : null,
-          ]}
-        >
+        <View style={styles.passwordContainer}>
           <TextInput
             style={styles.passwordInput}
             placeholder="Enter your password"
             placeholderTextColor="rgba(255,255,255,0.6)"
             secureTextEntry={!showPassword}
             value={password}
-            onChangeText={(text) => setPassword(text)}
+            onChangeText={setPassword}
           />
           <TouchableOpacity onPress={() => setShowPassword(!showPassword)}>
             <Ionicons
@@ -180,28 +148,8 @@ export default function TaskerLog() {
           </TouchableOpacity>
         </View>
 
-        <TouchableOpacity style={{ alignSelf: "flex-end" }}>
-          <Text style={styles.forgot}>Forgot password?</Text>
-        </TouchableOpacity>
-
         <TouchableOpacity style={styles.loginBtn} onPress={handleLogin}>
           <Text style={styles.loginText}>Log in</Text>
-        </TouchableOpacity>
-
-        <View style={styles.dividerContainer}>
-          <View style={styles.divider} />
-          <Text style={styles.orText}>OR YOU CAN USE</Text>
-          <View style={styles.divider} />
-        </View>
-
-        <TouchableOpacity
-          style={styles.googleBtn}
-          onPress={() => router.push("/google/googlelog")}
-        >
-          <Image
-            source={require("../../assets/google.png")}
-            style={{ width: 25, height: 25 }}
-          />
         </TouchableOpacity>
 
         <Text style={styles.signupText}>
@@ -225,12 +173,6 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 30,
-  },
-  errorText: {
-    color: "red",
-    fontSize: 12,
-    marginLeft: 10,
-    marginBottom: 5,
   },
   logo: {
     width: 100,
@@ -257,14 +199,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 15,
     paddingVertical: 10,
     color: "#fff",
-    marginBottom: 5,
+    marginBottom: 10,
   },
   passwordContainer: {
     flexDirection: "row",
     alignItems: "center",
     backgroundColor: "rgba(255,255,255,0.2)",
     borderRadius: 25,
-    marginBottom: 5,
+    marginBottom: 20,
   },
   passwordInput: {
     flex: 1,
@@ -272,7 +214,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 15,
     paddingVertical: 10,
   },
-  forgot: { color: "#fff", fontSize: 13, marginBottom: 20 },
   loginBtn: {
     backgroundColor: "#D1A700",
     borderRadius: 25,
@@ -280,15 +221,17 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     marginBottom: 20,
   },
-  loginText: { color: "#fff", fontWeight: "bold", fontSize: 16 },
-  dividerContainer: {
-    flexDirection: "row",
-    alignItems: "center",
-    marginBottom: 20,
+  loginText: {
+    color: "#fff",
+    fontWeight: "bold",
+    fontSize: 16,
   },
-  divider: { flex: 1, height: 1, backgroundColor: "#fff", opacity: 0.4 },
-  orText: { color: "#fff", fontSize: 12, marginHorizontal: 8 },
-  googleBtn: { alignItems: "center", marginBottom: 25 },
-  signupText: { color: "#ccc", textAlign: "center" },
-  signupLink: { color: "#FCA311", fontWeight: "bold" },
+  signupText: {
+    color: "#ccc",
+    textAlign: "center",
+  },
+  signupLink: {
+    color: "#FCA311",
+    fontWeight: "bold",
+  },
 });
