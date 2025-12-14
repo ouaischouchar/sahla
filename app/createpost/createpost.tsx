@@ -24,6 +24,8 @@ export default function CreatePost() {
   const [description, setDescription] = useState("");
   const [statuses, setStatuses] = useState<{ id: string; name: string }[]>([]);
   const [selectedStatus, setSelectedStatus] = useState<string | null>(null);
+  const [city, setCity] = useState('');
+  const [postCategory, setPostCategory] = useState('');
 
   const [imageUri, setImageUri] = useState<string | null>(null);
   const [imageType, setImageType] = useState<string | null>(null);
@@ -127,7 +129,7 @@ export default function CreatePost() {
   // CREATE POST
   // ==========================================================
   const createPost = async () => {
-    if (!title || !description || !selectedStatus) {
+    if (!title || !description || !selectedStatus || !city.trim() || !postCategory.trim()) {
       return Alert.alert("Missing fields", "Please fill all fields.");
     }
 
@@ -168,6 +170,8 @@ export default function CreatePost() {
           client_id: clientId,
           title,
           description,
+          city: city.trim(),
+          category: postCategory.trim(),
           pictures: path || publicUrl || null,
           status_id: statusIdValue,
         },
@@ -197,17 +201,35 @@ export default function CreatePost() {
           <TouchableOpacity onPress={() => router.back()}>
             <Ionicons name="arrow-back" size={26} color="#0C3A2D" />
           </TouchableOpacity>
-          <Text style={styles.headerTitle}>Create New Post</Text>
-          <View style={{ width: 26 }} />
-        </View>
+        <Text style={styles.headerTitle}>Create New Post</Text>
+        <View style={{ width: 26 }} />
+      </View>
 
-        {/* TITLE */}
+      {/* TITLE */}
         <Text style={styles.label}>Title</Text>
         <TextInput
           style={styles.input}
           placeholder="Enter job title"
           value={title}
           onChangeText={setTitle}
+        />
+
+        {/* CITY */}
+        <Text style={styles.label}>City / Wilaya</Text>
+        <TextInput
+          style={styles.input}
+          placeholder="Enter the city for this job"
+          value={city}
+          onChangeText={setCity}
+        />
+
+        {/* CATEGORY */}
+        <Text style={styles.label}>Category</Text>
+        <TextInput
+          style={styles.input}
+          placeholder="Enter the category for this job"
+          value={postCategory}
+          onChangeText={setPostCategory}
         />
 
         {/* DESCRIPTION */}

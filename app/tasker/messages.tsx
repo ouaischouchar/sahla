@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { FlatList, Image, StyleSheet, Text, TouchableOpacity, View, ActivityIndicator, Alert } from 'react-native';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { FlatList, StyleSheet, Text, TouchableOpacity, View, ActivityIndicator, Alert } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -34,6 +34,8 @@ export default function TaskerMessages() {
   const [conversations, setConversations] = useState<ConversationItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [conversationIds, setConversationIds] = useState<string[]>([]);
+  const messagesChannelRef = useRef<ReturnType<typeof supabase.channel> | null>(null);
 
   const ensureTasker = useCallback(async () => {
     const cached = await AsyncStorage.getItem('taskerId');
@@ -53,13 +55,14 @@ export default function TaskerMessages() {
   }, [router]);
 
   const fetchConversations = useCallback(
-    async (id: string) => {
-      setLoading(true);
+    async (id: string, silent = false) => {
+      if (!silent) setLoading(true);
       try {
         const { data, error } = await supabase
           .from('conversations')
           .select(`
             id,
+            created_at,
             client:client (fullName, email),
             messages:messages (
               content,
@@ -73,6 +76,7 @@ export default function TaskerMessages() {
         if (error) {
           console.log('Conversations fetch error', error);
           setConversations([]);
+          setConversationIds([]);
           return;
         }
 
@@ -89,11 +93,13 @@ export default function TaskerMessages() {
           }) ?? [];
 
         setConversations(mapped);
+        setConversationIds(mapped.map((c) => c.id));
       } catch (err) {
         console.log('Conversations fetch exception', err);
         setConversations([]);
+        setConversationIds([]);
       } finally {
-        setLoading(false);
+        if (!silent) setLoading(false);
       }
     },
     []
@@ -130,6 +136,7 @@ export default function TaskerMessages() {
       }
 
       setConversations((prev) => prev.filter((c) => c.id !== conversationId));
+      setConversationIds((prev) => prev.filter((cid) => cid !== conversationId));
     } catch (err) {
       console.log('Delete conversation exception (tasker):', err);
       Alert.alert('Error', 'Unable to delete conversation.');
@@ -146,12 +153,44 @@ export default function TaskerMessages() {
     init();
   }, [ensureTasker, fetchConversations]);
 
+  useEffect(() => {
+    const id = taskerId;
+    if (!id || conversationIds.length === 0) {
+      if (messagesChannelRef.current) {
+        supabase.removeChannel(messagesChannelRef.current);
+        messagesChannelRef.current = null;
+      }
+      return;
+    }
+
+    const filterList = conversationIds.map((cid) => `"${cid}"`).join(',');
+    const channel = supabase
+      .channel(`tasker-convo-${id}`)
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'messages',
+          filter: `conversation_id=in.(${filterList})`,
+        },
+        () => fetchConversations(id, true)
+      )
+      .subscribe();
+
+    messagesChannelRef.current = channel;
+    return () => {
+      supabase.removeChannel(channel);
+      messagesChannelRef.current = null;
+    };
+  }, [taskerId, conversationIds, fetchConversations]);
+
   useFocusEffect(
     useCallback(() => {
       let isActive = true;
       const refresh = async () => {
         const id = await ensureTasker();
-        if (id && isActive) fetchConversations(id);
+        if (id && isActive) fetchConversations(id, true);
       };
       refresh();
       return () => {

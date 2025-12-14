@@ -4,6 +4,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import supabase from "../../config/supabaseClient";
+import { registerPushToken } from "../../utils/pushNotifications";
 
 export default function TaskerLog() {
   const [showPassword, setShowPassword] = useState(false);
@@ -103,18 +104,21 @@ export default function TaskerLog() {
       }
       console.log("----- CLIENT DEBUG END -----");
 
-      // -------- PRINT FINAL FULL NAME --------
       if (finalClient?.fullName) {
         console.log("FULL NAME:", finalClient.fullName);
       } else {
         console.log("FULL NAME NOT FOUND");
       }
+
+      registerPushToken("client", userId).catch((err) =>
+        console.log("registerPushToken client error:", err)
+      );
+
+      console.log("Login successful!");
+      router.push("/nav/nav1");
     } else {
       console.log("Login succeeded but no user id returned");
     }
-
-    console.log("Login successful!");
-    router.push("/nav/nav1");
   };
 
   return (

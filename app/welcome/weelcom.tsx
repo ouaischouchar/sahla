@@ -40,7 +40,7 @@ export default function Welcome() {
 
             <TouchableOpacity
               style={styles.button}
-              onPress={() => router.push("/tasker/taskLog")}
+            onPress={() => router.push("/tasker/taskLog")}
             >
               <Text style={styles.buttonText}>TASKER</Text>
             </TouchableOpacity>

@@ -37,6 +37,7 @@ export default function SignupTasker() {
     email: "",
     password: "",
     confirmPassword: "",
+    city: "",
   });
 
   const pickImage = async (setter) => {
@@ -121,6 +122,7 @@ export default function SignupTasker() {
       !form.password ||
       !form.confirmPassword ||
       !category ||
+      !form.city ||
       !profilePic ||
       !idPic
     ) {
@@ -182,6 +184,7 @@ export default function SignupTasker() {
           name: form.fullName,
           phone: form.phone,
           email: form.email,
+          city: form.city,
           password: form.password, // consider hashing later
           category,
           description,
@@ -235,6 +238,16 @@ export default function SignupTasker() {
           keyboardType="phone-pad"
           value={form.phone}
           onChangeText={(v) => setForm({ ...form, phone: v })}
+        />
+
+        {/* City */}
+        <Text style={styles.label}>City / Wilaya</Text>
+        <TextInput
+          style={styles.input}
+          placeholder="Enter your city"
+          placeholderTextColor="#aaa"
+          value={form.city}
+          onChangeText={(v) => setForm({ ...form, city: v })}
         />
 
         {/* Full Name */}

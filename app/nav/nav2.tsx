@@ -31,6 +31,8 @@ type ClientPost = {
   title: string;
   description: string;
   imageUrl: string | null;
+  clientId: string | null;
+  categoryName: string | null;
 };
 
 export default function Nav1() {
@@ -42,6 +44,7 @@ export default function Nav1() {
   const [username, setUsername] = useState('');
   const [userEmail, setUserEmail] = useState('');
   const [profilePic, setProfilePic] = useState<string | null>(null);
+  const [taskerId, setTaskerId] = useState<string | null>(null);
   const [loadingName, setLoadingName] = useState(true);
   const [language, setLanguage] = useState<'en' | 'ar'>('en');
 
@@ -55,6 +58,8 @@ export default function Nav1() {
   const [clientPostsLoading, setClientPostsLoading] = useState(false);
   const [clientPostsError, setClientPostsError] = useState('');
   const [expandedPosts, setExpandedPosts] = useState<Record<string, boolean>>({});
+  const [applyingPost, setApplyingPost] = useState<string | null>(null);
+  const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
 
   const categoryLogoColor = '#fff';
 
@@ -137,6 +142,7 @@ export default function Nav1() {
         setLoadingName(false);
         return;
       }
+      setTaskerId(userId);
 
       const { data } = await supabase
         .from('tasker')
@@ -170,6 +176,30 @@ export default function Nav1() {
     setLanguage(lang);
     await AsyncStorage.setItem('appLang', lang);
   };
+
+  const ensureTasker = useCallback(async (): Promise<string | null> => {
+    if (taskerId) return taskerId;
+    try {
+      const cached = await AsyncStorage.getItem('taskerId');
+      if (cached) {
+        setTaskerId(cached);
+        return cached;
+      }
+      const { data } = await supabase.auth.getSession();
+      const sessionId = data.session?.user?.id ?? null;
+      if (sessionId) {
+        await AsyncStorage.setItem('taskerId', sessionId);
+        setTaskerId(sessionId);
+        return sessionId;
+      }
+      router.replace('/tasker/taskLog');
+      return null;
+    } catch (err) {
+      console.log('ensureTasker error:', err);
+      router.replace('/tasker/taskLog');
+      return null;
+    }
+  }, [taskerId, router]);
 
   /* -------------------- FETCH CATEGORIES -------------------- */
 
@@ -209,7 +239,7 @@ export default function Nav1() {
   /* -------------------- FETCH CLIENT POSTS -------------------- */
 
   const fetchClientPosts = useCallback(async () => {
-    setClientPostsLoading(true);
+      setClientPostsLoading(true);
     setClientPostsError('');
 
     try {
@@ -219,7 +249,7 @@ export default function Nav1() {
 
       const { data, error } = await supabase
         .from('clientpost')
-        .select('id, title, description, pictures, client_id', { count: 'exact' })
+        .select('id, title, description, pictures, client_id, category', { count: 'exact' })
         .order('id', { ascending: false });
 
       console.log('clientpost response =>', {
@@ -240,6 +270,8 @@ export default function Nav1() {
           title: item.title || 'Client request',
           description: item.description || '',
           imageUrl: resolveClientPicture(item.pictures ?? null),
+          clientId: item.client_id ?? null,
+          categoryName: item.category ?? null,
         })) ?? [];
 
       setClientPosts(mapped);
@@ -251,6 +283,64 @@ export default function Nav1() {
       setClientPostsLoading(false);
     }
   }, []);
+
+  const applyToPost = useCallback(
+    async (post: ClientPost) => {
+      if (!post.clientId) {
+        Alert.alert('Unavailable', 'Client profile missing for this post.');
+        return;
+      }
+      const tId = taskerId ?? (await ensureTasker());
+      if (!tId) return;
+
+      setApplyingPost(post.id);
+      try {
+        const { data: existing, error: existingError } = await supabase
+          .from('conversations')
+          .select('id')
+          .eq('client_id', post.clientId)
+          .eq('tasker_id', tId)
+          .maybeSingle();
+
+        if (existingError) {
+          console.log('Conversation lookup error (tasker):', existingError);
+          Alert.alert('Error', 'Unable to open conversation.');
+          return;
+        }
+
+        let conversationId = existing?.id;
+        if (!conversationId) {
+          const { data: inserted, error: insertError } = await supabase
+            .from('conversations')
+            .insert([{ client_id: post.clientId, tasker_id: tId }])
+            .select('id')
+            .single();
+
+          if (insertError) {
+            console.log('Conversation insert error (tasker):', insertError);
+            Alert.alert('Error', 'Unable to start conversation.');
+            return;
+          }
+          conversationId = inserted?.id ?? null;
+        }
+
+        if (conversationId) {
+          router.push({
+            pathname: '/tasker/chat/[id]',
+            params: { id: conversationId, title: post.title || 'Client' },
+          });
+        } else {
+          Alert.alert('Error', 'Unable to open conversation.');
+        }
+      } catch (err) {
+        console.log('Conversation exception (tasker):', err);
+        Alert.alert('Error', 'Unable to start conversation.');
+      } finally {
+        setApplyingPost(null);
+      }
+    },
+    [ensureTasker, router, taskerId]
+  );
 
   /* -------------------- AUTH CHECK -------------------- */
 
@@ -289,6 +379,12 @@ export default function Nav1() {
 
   /* -------------------- UI -------------------- */
 
+  const visiblePosts = selectedCategory
+    ? clientPosts.filter(
+        (post) => (post.categoryName || '').toLowerCase() === selectedCategory.toLowerCase()
+      )
+    : clientPosts;
+
   return (
     <View style={styles.screen}>
       <ScrollView
@@ -319,7 +415,9 @@ export default function Nav1() {
             <TextInput
               placeholder="Search..."
               style={styles.searchInput}
-              onPress={() => router.push('/search/search1')}
+              onPress={() =>
+                router.push({ pathname: '/search/search1', params: { mode: 'tasker' } })
+              }
             />
             <Ionicons name="filter-outline" size={20} color="#0C3A2D" style={{ marginHorizontal: 8 }} />
           </View>
@@ -329,10 +427,7 @@ export default function Nav1() {
         <View style={styles.section}>
           <View style={styles.sectionHeader}>
             <Text style={styles.sectionTitle}>Categories</Text>
-            <Text
-              style={styles.viewAll}
-              onPress={() => router.push('/nav/categories')}
-            >
+            <Text style={styles.viewAll} onPress={() => router.push('/nav/categories')}>
               View all
             </Text>
           </View>
@@ -346,23 +441,30 @@ export default function Nav1() {
             ) : categoriesError ? (
               <Text style={styles.categoryLoadingText}>{categoriesError}</Text>
             ) : (
-              categories.map((c) => (
-                <View key={c.id} style={styles.category}>
-                  {c.logo ? (
-                    c.isSvg ? (
-                      <SvgUri uri={c.logo} width={30} height={30} fill={categoryLogoColor} />
+              categories.map((c) => {
+                const active = selectedCategory === c.name;
+                return (
+                  <TouchableOpacity
+                    key={c.id}
+                    style={[styles.category, active && styles.categoryActive]}
+                    onPress={() => setSelectedCategory((prev) => (prev === c.name ? null : c.name))}
+                  >
+                    {c.logo ? (
+                      c.isSvg ? (
+                        <SvgUri uri={c.logo} width={30} height={30} fill={categoryLogoColor} />
+                      ) : (
+                        <Image
+                          source={{ uri: c.logo }}
+                          style={[styles.categoryLogo, { tintColor: categoryLogoColor }]}
+                        />
+                      )
                     ) : (
-                      <Image
-                        source={{ uri: c.logo }}
-                        style={[styles.categoryLogo, { tintColor: categoryLogoColor }]}
-                      />
-                    )
-                  ) : (
-                    <Ionicons name="grid-outline" size={28} color="#fff" />
-                  )}
-                  <Text style={styles.categoryText}>{c.name}</Text>
-                </View>
-              ))
+                      <Ionicons name="grid-outline" size={28} color="#fff" />
+                    )}
+                    <Text style={styles.categoryText}>{c.name}</Text>
+                  </TouchableOpacity>
+                );
+              })
             )}
           </ScrollView>
         </View>
@@ -380,10 +482,12 @@ export default function Nav1() {
             </View>
           ) : clientPostsError ? (
             <Text style={styles.categoryLoadingText}>{clientPostsError}</Text>
-          ) : clientPosts.length === 0 ? (
-            <Text style={styles.categoryLoadingText}>No requests yet.</Text>
+          ) : visiblePosts.length === 0 ? (
+            <Text style={styles.categoryLoadingText}>
+              {selectedCategory ? 'No requests for this category.' : 'No requests yet.'}
+            </Text>
           ) : (
-            clientPosts.map((post) => {
+            visiblePosts.map((post) => {
               const isExpanded = !!expandedPosts[post.id];
               const text = post.description || 'No description provided.';
               const limit = 120;
@@ -412,6 +516,11 @@ export default function Nav1() {
 
                   <View style={styles.clientBody}>
                     <Text style={styles.clientTitle}>{post.title}</Text>
+                    {post.categoryName ? (
+                      <Text style={{ color: '#2563EB', fontWeight: '600', marginBottom: 6 }}>
+                        {post.categoryName}
+                      </Text>
+                    ) : null}
                     <Text style={styles.clientDesc}>
                       {displayText}{' '}
                       {isLong ? (
@@ -428,9 +537,14 @@ export default function Nav1() {
 
                     <TouchableOpacity
                       style={styles.applyBtn}
-                      onPress={() => router.push(`/postdetails?id=${post.id}`)}
+                      disabled={!post.clientId || applyingPost === post.id}
+                      onPress={() => applyToPost(post)}
                     >
-                      <Text style={styles.applyBtnText}>APPLY NOW</Text>
+                      {applyingPost === post.id ? (
+                        <ActivityIndicator color="#0C3A2D" />
+                      ) : (
+                        <Text style={styles.applyBtnText}>APPLY NOW</Text>
+                      )}
                     </TouchableOpacity>
                   </View>
                 </View>
@@ -521,6 +635,10 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
     marginRight: 10,
+  },
+  categoryActive: {
+    borderWidth: 2,
+    borderColor: '#FBBF24',
   },
   categoryText: { color: '#fff', fontSize: 10, marginTop: 5 },
   categoryLogo: { width: 30, height: 30 },

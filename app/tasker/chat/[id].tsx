@@ -15,6 +15,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import supabase from '../../../config/supabaseClient';
 import { useFocusEffect } from '@react-navigation/native';
+import { sendPushNotification } from '../../../utils/pushNotifications';
 
 type MessageRow = {
   id: string;
@@ -34,6 +35,7 @@ export default function TaskerChat() {
   const [sending, setSending] = useState(false);
   const [input, setInput] = useState('');
   const [notificationsEnabled, setNotificationsEnabled] = useState(false);
+  const [conversationClientId, setConversationClientId] = useState<string | null>(null);
 
   const listRef = useRef<FlatList>(null);
   const realtimeChannel = useRef<ReturnType<typeof supabase.channel> | null>(null);
@@ -90,6 +92,23 @@ export default function TaskerChat() {
   useEffect(() => {
     ensureTasker().then(() => fetchMessages());
   }, [ensureTasker, fetchMessages]);
+
+  useEffect(() => {
+    if (!id) return;
+    const loadConversation = async () => {
+      const { data, error } = await supabase
+        .from('conversations')
+        .select('client_id')
+        .eq('id', id)
+        .maybeSingle();
+      if (error) {
+        console.log('conversation meta fetch error (tasker):', error);
+        return;
+      }
+      setConversationClientId(data?.client_id ?? null);
+    };
+    loadConversation();
+  }, [id]);
 
   useFocusEffect(
     useCallback(() => {
@@ -177,29 +196,31 @@ export default function TaskerChat() {
     if (!text) return;
     setSending(true);
     try {
-      const { error } = await supabase.from('messages').insert([
-        {
-          conversation_id: id,
-          sender_type: 'tasker',
-          sender_id: senderId,
-          content: text,
-        },
-      ]);
-      if (error) {
+      const { data: inserted, error } = await supabase
+        .from('messages')
+        .insert([
+          {
+            conversation_id: id,
+            sender_type: 'tasker',
+            sender_id: senderId,
+            content: text,
+          },
+        ])
+        .select('id, content, sender_id, sender_type, created_at')
+        .single();
+      if (error || !inserted) {
         console.log('Send message error', error);
         return;
       }
-      const optimistic: MessageRow = {
-        id: `${Date.now()}`,
-        content: text,
-        sender_id: senderId,
-        sender_type: 'tasker',
-        created_at: new Date().toISOString(),
-      };
-      setMessages((prev) => [...prev, optimistic]);
+      setMessages((prev) => {
+        if (prev.some((m) => m.id === inserted.id)) return prev;
+        return [...prev, inserted];
+      });
       setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 50);
       setInput('');
-      await fetchMessages(true);
+      if (conversationClientId) {
+        sendPushNotification('client', conversationClientId, title || 'New message', text);
+      }
     } catch (err) {
       console.log('Send message exception', err);
     } finally {

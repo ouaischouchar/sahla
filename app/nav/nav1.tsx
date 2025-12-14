@@ -61,7 +61,6 @@ export default function Nav1() {
   const [taskerPostsLoading, setTaskerPostsLoading] = useState(false);
   const [taskerPostsError, setTaskerPostsError] = useState('');
   const [expandedPosts, setExpandedPosts] = useState<Record<string, boolean>>({});
-  const [creatingConversation, setCreatingConversation] = useState<string | null>(null);
 
   const fetchFullName = useCallback(async () => {
     setLoadingName(true);
@@ -127,33 +126,6 @@ export default function Nav1() {
     const isSvg = resolved?.toLowerCase().includes('.svg') ?? false;
     return { resolved, isSvg };
   };
-
-  const ensureClient = useCallback(async (): Promise<string | null> => {
-    try {
-      if (clientId) return clientId;
-
-      const cached = await AsyncStorage.getItem('clientId');
-      if (cached) {
-        setClientId(cached);
-        return cached;
-      }
-
-      const { data } = await supabase.auth.getSession();
-      const sessionId = data.session?.user?.id ?? null;
-      if (sessionId) {
-        await AsyncStorage.setItem('clientId', sessionId);
-        setClientId(sessionId);
-        return sessionId;
-      }
-
-      router.replace('/client/clientLog');
-      return null;
-    } catch (err) {
-      console.log('ensureClient error:', err);
-      router.replace('/client/clientLog');
-      return null;
-    }
-  }, [clientId, router]);
 
   /* -------------------- TASKER POSTS HELPERS -------------------- */
   const resolveTaskerPostImage = (value: string | null) => {
@@ -306,63 +278,6 @@ export default function Nav1() {
     }
   }, []);
 
-  const startConversation = useCallback(
-    async (taskerId: string, taskerName: string) => {
-      const cId = clientId ?? (await ensureClient());
-      if (!cId) return;
-
-      try {
-        setCreatingConversation(taskerId);
-        const { data: existing, error: existingError } = await supabase
-          .from('conversations')
-          .select('id')
-          .eq('client_id', cId)
-          .eq('tasker_id', taskerId)
-          .maybeSingle();
-
-        if (existingError) {
-          console.log('Conversation lookup error:', existingError);
-          Alert.alert('Error', 'Unable to start conversation. Please try again.');
-          setCreatingConversation(null);
-          return;
-        }
-
-        let conversationId = existing?.id;
-        if (!conversationId) {
-          const { data: inserted, error: insertError } = await supabase
-            .from('conversations')
-            .insert([{ client_id: cId, tasker_id: taskerId }])
-            .select('id')
-            .single();
-
-          if (insertError) {
-            console.log('Conversation insert error:', insertError);
-            Alert.alert('Error', 'Unable to start conversation. Please try again.');
-            setCreatingConversation(null);
-            return;
-          }
-
-          conversationId = inserted?.id ?? null;
-        }
-
-        if (conversationId) {
-          router.push({
-            pathname: '/messengerie/[id]',
-            params: { id: conversationId, title: taskerName },
-          });
-        } else {
-          Alert.alert('Error', 'Unable to open conversation.');
-        }
-      } catch (err) {
-        console.log('Conversation start exception:', err);
-        Alert.alert('Error', 'Unable to start conversation. Please try again.');
-      } finally {
-        setCreatingConversation(null);
-      }
-    },
-    [clientId, ensureClient, router]
-  );
-
   const fetchTaskers = async () => {
     setLoadingTaskers(true);
     try {
@@ -485,7 +400,9 @@ export default function Nav1() {
             <TextInput
               placeholder="Search..."
               style={styles.searchInput}
-              onPress={() => router.push("/search/search1")}
+              onPress={() =>
+                router.push({ pathname: "/search/search1", params: { mode: "client" } })
+              }
             />
             <Ionicons name="filter-outline" size={20} color="#0C3A2D" style={{ marginHorizontal: 8 }} />
           </View>
@@ -631,20 +548,15 @@ export default function Nav1() {
 
                   <TouchableOpacity
                     style={styles.hireBtn}
-                    disabled={!post.taskerId || creatingConversation === post.taskerId}
                     onPress={() => {
                       if (!post.taskerId) {
                         Alert.alert('Error', 'Tasker ID not found');
                         return;
                       }
-                      startConversation(post.taskerId, post.taskerName);
+                      router.push({ pathname: '/nav/tasker/[id]', params: { id: post.taskerId } });
                     }}
                   >
-                    {creatingConversation === post.taskerId ? (
-                      <ActivityIndicator color="#fff" />
-                    ) : (
-                      <Text style={styles.hireText}>HIRE NOW</Text>
-                    )}
+                    <Text style={styles.hireText}>HIRE NOW</Text>
                   </TouchableOpacity>
                 </View>
               );

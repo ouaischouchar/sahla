@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -19,6 +19,7 @@ import supabase from '../../../config/supabaseClient';
 import plumber from "../../../assets/plumber.jpg";
 import p1 from "../../../assets/paint1.jpeg";
 import p2 from "../../../assets/paint2.jpg";
+import logo2 from "../../../assets/logo2.png";
 
 type Tasker = {
   id: string;
@@ -69,43 +70,70 @@ export default function TaskerDetails() {
   const [postsLoading, setPostsLoading] = useState(false);
   const [startingConversation, setStartingConversation] = useState(false);
   const [conversationTaskerId, setConversationTaskerId] = useState<string | null>(null);
+  const [avgRating, setAvgRating] = useState<number | null>(null);
+  const [showBooking, setShowBooking] = useState(false);
+  const [bookingLoading, setBookingLoading] = useState(false);
+  const ensureClient = useCallback(async (): Promise<string | null> => {
+    if (clientId) return clientId;
+    try {
+      const cached = await AsyncStorage.getItem('clientId');
+      if (cached) {
+        setClientId(cached);
+        return cached;
+      }
+      const { data } = await supabase.auth.getSession();
+      const sessionId = data.session?.user?.id ?? null;
+      if (sessionId) {
+        await AsyncStorage.setItem('clientId', sessionId);
+        setClientId(sessionId);
+        return sessionId;
+      }
+      router.replace('/client/clientLog');
+      return null;
+    } catch (err) {
+      console.log('ensureClient error:', err);
+      router.replace('/client/clientLog');
+      return null;
+    }
+  }, [clientId, router]);
 
-  useEffect(() => {
-    const boot = async () => {
-      if (!id) {
-        router.back();
+useEffect(() => {
+  const boot = async () => {
+    if (!id) {
+      router.back();
+      return;
+    }
+
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const storedId = await AsyncStorage.getItem('clientId');
+      if (!sessionData.session && !storedId) {
+        router.replace('/client/clientLog');
         return;
       }
-
-      try {
-        const { data: sessionData } = await supabase.auth.getSession();
-        const storedId = await AsyncStorage.getItem('clientId');
-        if (!sessionData.session && !storedId) {
-          router.replace('/client/clientLog');
-          return;
-        }
-        if (sessionData.session?.user?.id && !storedId) {
-          await AsyncStorage.setItem('clientId', sessionData.session.user.id);
-          setClientId(sessionData.session.user.id);
-        } else if (storedId) {
-          setClientId(storedId);
-        }
-      } catch (err) {
-        console.log('Auth check failed:', err);
+      if (sessionData.session?.user?.id && !storedId) {
+        await AsyncStorage.setItem('clientId', sessionData.session.user.id);
+        setClientId(sessionData.session.user.id);
+      } else if (storedId) {
+        setClientId(storedId);
       }
+    } catch (err) {
+      console.log('Auth check failed:', err);
+    }
 
-      const source = await fetchTasker(id);
-      await loadTaskerPosts(id);
-      if (source === 'rtasker') {
-        loadReviews(id);
+    const source = await fetchTasker(id);
+    await loadTaskerPosts(id);
+      if (source) {
+        loadReviews(id, source);
       } else {
         setReviews([]);
         setMyReview(null);
+        setAvgRating(null);
       }
-    };
+  };
 
-    boot();
-  }, [id]);
+  boot();
+}, [id]);
 
   const resolveTaskerPostImage = (value: string | null) => {
     if (!value) return null;
@@ -138,17 +166,17 @@ export default function TaskerDetails() {
 
         if (baseTasker?.id) {
           setConversationTaskerId(baseTasker.id);
-          return 'tasker';
+        } else {
+          setConversationTaskerId(null);
         }
         if (baseError) console.log('tasker lookup for conversation failed:', baseError.message);
-        setConversationTaskerId(null);
         return 'rtasker';
       }
       if (error) console.log('rtasker fetch error:', error.message);
 
       const { data: fallback, error: fallbackError } = await supabase
         .from('tasker')
-        .select('id, name, description, ratings, profile_picture, category, email, phone')
+        .select('id, name, description, ratings, profile_picture, category, email, phone, city')
         .eq('id', taskerId)
         .maybeSingle();
 
@@ -160,7 +188,7 @@ export default function TaskerDetails() {
           price: null,
           ratings: fallback.ratings ?? null,
           profile_picture: fallback.profile_picture,
-          city: fallback.category ?? null,
+          city: fallback.city ?? null,
           category: fallback.category ?? null,
           email: fallback.email ?? null,
           phone: fallback.phone ?? null,
@@ -213,13 +241,21 @@ export default function TaskerDetails() {
     }
   };
 
-  const loadReviews = async (taskerId: string) => {
+  const getReviewTableConfig = (source: 'tasker' | 'rtasker') => {
+    if (source === 'rtasker') {
+      return { table: 'rratings', foreignKey: 'rtasker_id' };
+    }
+    return { table: 'ratings', foreignKey: 'tasker_id' };
+  };
+
+  const loadReviews = async (taskerId: string, source: 'tasker' | 'rtasker') => {
     setLoadingReviews(true);
     try {
+      const { table, foreignKey } = getReviewTableConfig(source);
       const { data, error } = await supabase
-        .from('rratings')
+        .from(table)
         .select('id, rating, comment, client_id, client:client_id (fullName)')
-        .eq('rtasker_id', taskerId);
+        .eq(foreignKey, taskerId);
 
       if (error) {
         console.log('Error fetching reviews:', error.message);
@@ -242,9 +278,18 @@ export default function TaskerDetails() {
         } else {
           setSelectedReviewId(null);
         }
+
+        if (enriched.length) {
+          const avg =
+            enriched.reduce((sum, r) => sum + (r.rating || 0), 0) / enriched.length;
+          setAvgRating(Number(avg.toFixed(1)));
+        } else {
+          setAvgRating(null);
+        }
       }
     } catch (err) {
       console.log('Unexpected error fetching reviews:', err);
+      setAvgRating(null);
     } finally {
       setLoadingReviews(false);
     }
@@ -261,9 +306,11 @@ export default function TaskerDetails() {
     }
 
     try {
+      const source = tasker?.source || 'tasker';
+      const { table, foreignKey } = getReviewTableConfig(source);
       if (selectedReviewId) {
         const { error } = await supabase
-          .from('rratings')
+          .from(table)
           .update({ rating: ratingInput, comment: commentInput })
           .eq('id', selectedReviewId);
         if (error) {
@@ -272,13 +319,13 @@ export default function TaskerDetails() {
         }
         Alert.alert('Success', 'Your review was updated.');
       } else {
-        const payload = {
+        const payload: Record<string, any> = {
           client_id: clientId,
-          rtasker_id: id,
           rating: ratingInput,
           comment: commentInput,
         };
-        const { error } = await supabase.from('rratings').upsert(payload);
+        payload[foreignKey] = id;
+        const { error } = await supabase.from(table).upsert(payload);
         if (error) {
           Alert.alert('Error', error.message);
           return;
@@ -287,7 +334,7 @@ export default function TaskerDetails() {
       }
       setSelectedReviewId(null);
       setShowActions(false);
-      loadReviews(id);
+      loadReviews(id, source);
     } catch (err) {
       Alert.alert('Error', 'Unexpected error saving review.');
     }
@@ -328,11 +375,13 @@ export default function TaskerDetails() {
   const deleteReview = async () => {
     if (!clientId || !id) return;
     try {
+      const source = tasker?.source || 'tasker';
+      const { table, foreignKey } = getReviewTableConfig(source);
       const { error } = await supabase
-        .from('rratings')
+        .from(table)
         .delete()
         .eq('client_id', clientId)
-        .eq('rtasker_id', id);
+        .eq(foreignKey, id);
       if (error) {
         Alert.alert('Error', error.message);
         return;
@@ -340,7 +389,7 @@ export default function TaskerDetails() {
       setCommentInput('');
       setRatingInput(5);
       setShowActions(false);
-      loadReviews(id);
+      loadReviews(id, source);
     } catch (err) {
       Alert.alert('Error', 'Unexpected error deleting review.');
     }
@@ -356,7 +405,12 @@ export default function TaskerDetails() {
   };
 
   const priceText = tasker?.price ? `${tasker.price} USD/HOUR` : 'Price N/A';
-  const ratingText = tasker?.ratings ? `${tasker.ratings} / 5` : 'No ratings';
+  const ratingValue = avgRating ?? tasker?.ratings ?? null;
+  const ratingText = ratingValue ? `${ratingValue.toFixed(1)} / 5` : 'No ratings';
+  const bookingPrice = Number(tasker?.price ?? 0);
+  const bookingCity = tasker?.city || 'City not provided';
+  const bookingDateText = new Date().toLocaleDateString();
+  const bookingTimeText = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
   const startConversation = async () => {
     const targetTaskerId = conversationTaskerId ?? tasker?.id;
@@ -415,6 +469,60 @@ export default function TaskerDetails() {
     }
   };
 
+  const handleHirePress = () => {
+    if (!conversationTaskerId) {
+      Alert.alert('Unavailable', 'This tasker has not completed registration yet.');
+      return;
+    }
+    setShowBooking(true);
+  };
+
+  const handleConfirmBooking = async () => {
+    const cId = clientId ?? (await ensureClient());
+    if (!cId) return;
+    if (!conversationTaskerId) {
+      Alert.alert('Unavailable', 'This tasker has not completed registration yet.');
+      return;
+    }
+    setBookingLoading(true);
+    try {
+      const { data, error } = await supabase
+        .from('historique')
+        .insert([
+          {
+            tasker_id: conversationTaskerId,
+            client_id: cId,
+            tasker_name: tasker?.name ?? '',
+            tasker_city: tasker?.city ?? tasker?.category ?? '',
+            tasker_price: Number(tasker?.price ?? 0),
+          },
+        ])
+        .select('id')
+        .single();
+
+      if (error || !data) {
+        console.log('historique insert error:', error);
+        Alert.alert('Error', 'Unable to create booking.');
+        return;
+      }
+
+      setShowBooking(false);
+      router.push({
+        pathname: '/payment',
+        params: {
+          bookingId: data.id,
+          taskerId: conversationTaskerId,
+          amount: String(tasker?.price ?? 0),
+        },
+      });
+    } catch (err) {
+      console.log('booking error:', err);
+      Alert.alert('Error', 'Unable to create booking.');
+    } finally {
+      setBookingLoading(false);
+    }
+  };
+
   return (
     <View style={styles.screen}>
       <View style={styles.header}>
@@ -444,7 +552,7 @@ export default function TaskerDetails() {
               />
               <Text style={styles.name}>{tasker.name}</Text>
               <View style={styles.ratingRow}>
-                {renderStars(tasker?.ratings)}
+                {renderStars(ratingValue)}
                 <Text style={styles.ratingText}>{ratingText}</Text>
               </View>
               <View style={styles.metaRow}>
@@ -488,12 +596,9 @@ export default function TaskerDetails() {
                 </TouchableOpacity>
                 <TouchableOpacity
                   style={[styles.actionBtn, styles.hireBtn]}
-                  onPress={startConversation}
-                  disabled={startingConversation}
+                  onPress={handleHirePress}
                 >
-                  <Text style={[styles.actionText, { color: '#0C3A2D' }]}>
-                    {startingConversation ? 'Please wait' : 'Hire'}
-                  </Text>
+                  <Text style={[styles.actionText, { color: '#0C3A2D' }]}>Hire</Text>
                 </TouchableOpacity>
               </View>
             </View>
@@ -642,6 +747,53 @@ export default function TaskerDetails() {
         </ScrollView>
       )}
 
+      <Modal visible={showBooking} transparent animationType="slide">
+        <View style={styles.bookingOverlay}>
+          <View style={styles.bookingCard}>
+            <Image source={logo2} style={styles.bookingLogo} />
+            <Text style={styles.sectionTitle}>Service Details</Text>
+
+            <View style={styles.bookingRow}>
+              <Text style={styles.bookingLabel}>Tasker</Text>
+              <Text style={styles.bookingValue}>{tasker?.name || 'Unknown'}</Text>
+            </View>
+            <View style={styles.bookingRow}>
+              <Text style={styles.bookingLabel}>City</Text>
+              <Text style={styles.bookingValue}>{bookingCity}</Text>
+            </View>
+            <View style={styles.bookingRow}>
+              <Text style={styles.bookingLabel}>Date</Text>
+              <Text style={styles.bookingValue}>{bookingDateText}</Text>
+            </View>
+            <View style={styles.bookingRow}>
+              <Text style={styles.bookingLabel}>Time</Text>
+              <Text style={styles.bookingValue}>{bookingTimeText}</Text>
+            </View>
+            <View style={styles.bookingRow}>
+              <Text style={styles.bookingLabel}>Total</Text>
+              <Text style={styles.bookingValue}>
+                {bookingPrice > 0 ? `${bookingPrice.toFixed(2)} DA` : 'Quoted after chat'}
+              </Text>
+            </View>
+
+            <TouchableOpacity
+              style={styles.confirmBtn}
+              onPress={handleConfirmBooking}
+              disabled={bookingLoading}
+            >
+              {bookingLoading ? (
+                <ActivityIndicator color="#fff" />
+              ) : (
+                <Text style={styles.confirmText}>CONFIRM</Text>
+              )}
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.cancelBtn} onPress={() => setShowBooking(false)}>
+              <Text style={styles.cancelText}>Cancel</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
       <Modal visible={showActions} transparent animationType="fade">
         <TouchableOpacity
           style={styles.modalOverlay}
@@ -774,6 +926,39 @@ const styles = StyleSheet.create({
   modalBtn: { backgroundColor: '#0C3A2D', paddingVertical: 10, borderRadius: 10, alignItems: 'center' },
   modalBtnText: { color: '#fff', fontWeight: 'bold' },
   rateToggle: { paddingHorizontal: 10, paddingVertical: 6 },
+  bookingOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.3)',
+    justifyContent: 'flex-end',
+  },
+  bookingCard: {
+    backgroundColor: '#fff',
+    padding: 20,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    shadowColor: '#000',
+    shadowOpacity: 0.15,
+    shadowRadius: 8,
+    elevation: 8,
+  },
+  bookingLogo: { width: 56, height: 56, alignSelf: 'center', marginBottom: 16 },
+  bookingRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginTop: 12,
+  },
+  bookingLabel: { color: '#6B7280', fontWeight: '600' },
+  bookingValue: { color: '#0C3A2D', fontWeight: '700' },
+  confirmBtn: {
+    marginTop: 24,
+    backgroundColor: '#0C3A2D',
+    paddingVertical: 14,
+    borderRadius: 14,
+    alignItems: 'center',
+  },
+  confirmText: { color: '#fff', fontWeight: 'bold', fontSize: 16 },
+  cancelBtn: { marginTop: 12, alignItems: 'center' },
+  cancelText: { color: '#0C3A2D', fontWeight: '600' },
 });
 
 const renderStars = (value?: number | null, onSelect?: (val: number) => void) => {
