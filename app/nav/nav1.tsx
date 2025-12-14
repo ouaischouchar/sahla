@@ -1,7 +1,11 @@
 import { Feather, Ionicons } from '@expo/vector-icons';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { BlurView } from 'expo-blur';
 import { useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
+  Alert,
   Dimensions,
   FlatList,
   Image,
@@ -13,24 +17,18 @@ import {
   TextInput,
   TouchableOpacity,
   View,
-  Alert,
-  ActivityIndicator,
 } from 'react-native';
-import { BlurView } from 'expo-blur';
-import AsyncStorage from '@react-native-async-storage/async-storage';
-import supabase from '../../config/supabaseClient';
 import { SvgUri } from 'react-native-svg';
+import supabase from '../../config/supabaseClient';
 
-import BottomNavBar from '../../components/BottomNavBar';
 import ahmed from "../../assets/ahmed.jpg";
 import ali from "../../assets/ali.jpg";
-import painter from "../../assets/painter.jpg";
-import plumber from "../../assets/plumber.jpg";
-import sara from "../../assets/sara.avif";
-import trainer from "../../assets/trainer.jpg";
+import l2 from "../../assets/logo2.png";
 import p1 from "../../assets/paint1.jpeg";
 import p2 from "../../assets/paint2.jpg";
-import l2 from "../../assets/logo2.png";
+import plumber from "../../assets/plumber.jpg";
+import sara from "../../assets/sara.avif";
+import BottomNavBar from '../../components/BottomNavBar';
 
 const { width } = Dimensions.get('window');
 
@@ -41,6 +39,7 @@ type TaskerFeedPost = {
   imageUrl: string | null;
   taskerName: string;
   taskerAvatar: string | null;
+  taskerId: string;
 };
 
 export default function Nav1() {
@@ -48,6 +47,7 @@ export default function Nav1() {
   const [showNotifs, setShowNotifs] = useState(false);
   const [showMenu, setShowMenu] = useState(false);
   const [username, setUsername] = useState(''); // fullName
+  const [clientId, setClientId] = useState<string | null>(null);
   const [loadingName, setLoadingName] = useState(true);
   const [taskersRemote, setTaskersRemote] = useState([]);
   const [loadingTaskers, setLoadingTaskers] = useState(false);
@@ -61,6 +61,7 @@ export default function Nav1() {
   const [taskerPostsLoading, setTaskerPostsLoading] = useState(false);
   const [taskerPostsError, setTaskerPostsError] = useState('');
   const [expandedPosts, setExpandedPosts] = useState<Record<string, boolean>>({});
+  const [creatingConversation, setCreatingConversation] = useState<string | null>(null);
 
   const fetchFullName = useCallback(async () => {
     setLoadingName(true);
@@ -79,12 +80,14 @@ export default function Nav1() {
         const storedId = await AsyncStorage.getItem('clientId');
         if (storedId) {
           userId = storedId;
+          setClientId(storedId);
         } else {
           console.log('No user session found');
           setLoadingName(false);
           return;
         }
       }
+      setClientId(userId);
 
       console.log('Fetching client fullName using id:', userId);
 
@@ -124,6 +127,33 @@ export default function Nav1() {
     const isSvg = resolved?.toLowerCase().includes('.svg') ?? false;
     return { resolved, isSvg };
   };
+
+  const ensureClient = useCallback(async (): Promise<string | null> => {
+    try {
+      if (clientId) return clientId;
+
+      const cached = await AsyncStorage.getItem('clientId');
+      if (cached) {
+        setClientId(cached);
+        return cached;
+      }
+
+      const { data } = await supabase.auth.getSession();
+      const sessionId = data.session?.user?.id ?? null;
+      if (sessionId) {
+        await AsyncStorage.setItem('clientId', sessionId);
+        setClientId(sessionId);
+        return sessionId;
+      }
+
+      router.replace('/client/clientLog');
+      return null;
+    } catch (err) {
+      console.log('ensureClient error:', err);
+      router.replace('/client/clientLog');
+      return null;
+    }
+  }, [clientId, router]);
 
   /* -------------------- TASKER POSTS HELPERS -------------------- */
   const resolveTaskerPostImage = (value: string | null) => {
@@ -193,37 +223,78 @@ export default function Nav1() {
     setTaskerPostsLoading(true);
     setTaskerPostsError('');
     try {
-      const { data, error } = await supabase
+      // 1. Fetch Posts
+      const { data: postsData, error: postsError } = await supabase
         .from('taskerpost')
-        .select(`
-          id,
-          title,
-          description,
-          pictures,
-          tasker_id,
-          tasker:tasker_id (
-            name,
-            profile_picture
-          )
-        `)
+        .select('id, title, description, pictures, tasker_id')
         .order('id', { ascending: false });
 
-      if (error) {
-        console.log('tasker posts fetch error:', error);
+      if (postsError) {
+        console.log('tasker posts fetch error:', JSON.stringify(postsError));
         setTaskerPostsError('Unable to load tasker posts');
         setTaskerPosts([]);
         return;
       }
 
-      const mapped =
-        data?.map((p) => ({
+      const posts = postsData || [];
+
+      // 2. Extract Tasker IDs
+      const taskerIds = Array.from(new Set(posts.map((p) => p.tasker_id?.trim()).filter(Boolean)));
+      console.log('Unique Tasker IDs found:', taskerIds);
+
+      // 3. Fetch Tasker Details if we have IDs
+      let taskersMap: Record<string, any> = {};
+      if (taskerIds.length > 0) {
+        // Try fetching from 'tasker'
+        let { data: taskersData, error: taskersError } = await supabase
+          .from('tasker')
+          .select('id, name, profile_picture')
+          .in('id', taskerIds);
+
+        if (taskersError) {
+          console.log('Error fetching from tasker:', JSON.stringify(taskersError));
+        } else {
+          console.log('Fetched from tasker:', taskersData?.length);
+        }
+
+        // Fallback to 'rtasker' if empty or error
+        if (!taskersData || taskersData.length === 0) {
+          console.log('Tasker table empty/inaccessible, trying rtasker...');
+          const { data: rtaskerData, error: rtaskerError } = await supabase
+            .from('rtasker')
+            .select('id, name, profile_picture')
+            .in('id', taskerIds);
+
+          if (rtaskerError) {
+            console.log('Error fetching from rtasker:', JSON.stringify(rtaskerError));
+          } else {
+            console.log('Fetched from rtasker:', rtaskerData?.length);
+            taskersData = rtaskerData;
+          }
+        }
+
+        if (taskersData) {
+          taskersData.forEach((t) => {
+            taskersMap[t.id] = t;
+          });
+        }
+      } else {
+        console.log('No tasker IDs found in posts.');
+      }
+
+      // 4. Map and Merge
+      const mapped = posts.map((p) => {
+        const tasker = taskersMap[p.tasker_id];
+        return {
           id: p.id,
           title: p.title || 'Tasker post',
           description: p.description || '',
           imageUrl: resolveTaskerPostImage(p.pictures ?? null),
-          taskerName: p.tasker?.name || 'Tasker',
-          taskerAvatar: resolveTaskerAvatar(p.tasker?.profile_picture ?? null),
-        })) ?? [];
+          taskerName: tasker?.name || 'Tasker',
+          taskerAvatar: resolveTaskerAvatar(tasker?.profile_picture ?? null),
+          taskerId: p.tasker_id,
+        };
+      });
 
       setTaskerPosts(mapped);
     } catch (err) {
@@ -235,21 +306,96 @@ export default function Nav1() {
     }
   }, []);
 
+  const startConversation = useCallback(
+    async (taskerId: string, taskerName: string) => {
+      const cId = clientId ?? (await ensureClient());
+      if (!cId) return;
+
+      try {
+        setCreatingConversation(taskerId);
+        const { data: existing, error: existingError } = await supabase
+          .from('conversations')
+          .select('id')
+          .eq('client_id', cId)
+          .eq('tasker_id', taskerId)
+          .maybeSingle();
+
+        if (existingError) {
+          console.log('Conversation lookup error:', existingError);
+          Alert.alert('Error', 'Unable to start conversation. Please try again.');
+          setCreatingConversation(null);
+          return;
+        }
+
+        let conversationId = existing?.id;
+        if (!conversationId) {
+          const { data: inserted, error: insertError } = await supabase
+            .from('conversations')
+            .insert([{ client_id: cId, tasker_id: taskerId }])
+            .select('id')
+            .single();
+
+          if (insertError) {
+            console.log('Conversation insert error:', insertError);
+            Alert.alert('Error', 'Unable to start conversation. Please try again.');
+            setCreatingConversation(null);
+            return;
+          }
+
+          conversationId = inserted?.id ?? null;
+        }
+
+        if (conversationId) {
+          router.push({
+            pathname: '/messengerie/[id]',
+            params: { id: conversationId, title: taskerName },
+          });
+        } else {
+          Alert.alert('Error', 'Unable to open conversation.');
+        }
+      } catch (err) {
+        console.log('Conversation start exception:', err);
+        Alert.alert('Error', 'Unable to start conversation. Please try again.');
+      } finally {
+        setCreatingConversation(null);
+      }
+    },
+    [clientId, ensureClient, router]
+  );
+
   const fetchTaskers = async () => {
     setLoadingTaskers(true);
     try {
-      const { data, error } = await supabase
-        .from('rtasker')
-        .select('id, name, description, price, profile_picture')
-        .limit(5);
+      const [rtaskerRes, taskerRes] = await Promise.all([
+        supabase
+          .from('rtasker')
+          .select('id, name, description, price, profile_picture, category')
+          .limit(5),
+        supabase
+          .from('tasker')
+          .select('id, name, description, profile_picture, category')
+          .limit(5),
+      ]);
 
-      if (error) {
-        console.log('Error fetching rtasker:', error.message);
-      } else if (data) {
-        setTaskersRemote(data);
-      }
+      if (rtaskerRes.error) console.log('Error fetching rtasker list:', rtaskerRes.error.message);
+      if (taskerRes.error) console.log('Error fetching tasker list:', taskerRes.error.message);
+
+      const combined = [
+        ...(rtaskerRes.data || []).map((item) => ({
+          ...item,
+          price: item.price ?? null,
+          source: 'rtasker' as const,
+        })),
+        ...(taskerRes.data || []).map((item) => ({
+          ...item,
+          price: null,
+          source: 'tasker' as const,
+        })),
+      ];
+
+      setTaskersRemote(combined);
     } catch (err) {
-      console.log('Unexpected error fetching rtasker:', err);
+      console.log('Unexpected error fetching taskers:', err);
     } finally {
       setLoadingTaskers(false);
     }
@@ -273,8 +419,9 @@ export default function Nav1() {
         }
 
         if (sessionData.session?.user?.id && !storedId) {
-          await AsyncStorage.setItem('clientId', sessionData.session.user.id);
-        }
+        await AsyncStorage.setItem('clientId', sessionData.session.user.id);
+        setClientId(sessionData.session.user.id);
+      }
       } catch (err) {
         console.log('Auth check failed:', err);
       }
@@ -406,7 +553,11 @@ export default function Nav1() {
               <Text style={styles.categoryLoadingText}>{categoriesError}</Text>
             ) : (
               categories.map((c) => (
-                <View key={c.id} style={styles.category}>
+                <TouchableOpacity
+                  key={c.id}
+                  style={styles.category}
+                  onPress={() => router.push({ pathname: '/nav/taskers', params: { category: c.name } })}
+                >
                   {c.logo ? (
                     c.isSvg ? (
                       <SvgUri uri={c.logo} width={36} height={36} />
@@ -417,7 +568,7 @@ export default function Nav1() {
                     <Ionicons name="grid-outline" size={28} color="#fff" />
                   )}
                   <Text style={styles.categoryText}>{c.name}</Text>
-                </View>
+                </TouchableOpacity>
               ))
             )}
           </ScrollView>
@@ -477,6 +628,24 @@ export default function Nav1() {
                       {expanded ? 'See less' : 'See more'}
                     </Text>
                   ) : null}
+
+                  <TouchableOpacity
+                    style={styles.hireBtn}
+                    disabled={!post.taskerId || creatingConversation === post.taskerId}
+                    onPress={() => {
+                      if (!post.taskerId) {
+                        Alert.alert('Error', 'Tasker ID not found');
+                        return;
+                      }
+                      startConversation(post.taskerId, post.taskerName);
+                    }}
+                  >
+                    {creatingConversation === post.taskerId ? (
+                      <ActivityIndicator color="#fff" />
+                    ) : (
+                      <Text style={styles.hireText}>HIRE NOW</Text>
+                    )}
+                  </TouchableOpacity>
                 </View>
               );
             })
@@ -681,4 +850,12 @@ const styles = StyleSheet.create({
   drawerEmail: { color: '#666', fontSize: 12 },
   drawerItem: { flexDirection: 'row', alignItems: 'center', paddingVertical: 12, gap: 10 },
   drawerItemText: { fontSize: 15, color: '#0C3A2D' },
+  // Missing Styles Validation
+  postCard: { backgroundColor: '#fff', borderRadius: 15, marginBottom: 20, marginTop: 15, overflow: 'hidden', position: 'relative' },
+  postAvatarImg: { width: 40, height: 40, borderRadius: 20, marginRight: 10 },
+  postSub: { color: '#666', fontSize: 12 },
+  postTitle: { fontWeight: 'bold', fontSize: 14, color: '#0C3A2D', paddingHorizontal: 10, marginTop: 6, marginBottom: 4 },
+  feedLoading: { padding: 20, alignItems: 'center', justifyContent: 'center' },
+  categoryLoadingBox: { flexDirection: 'row', alignItems: 'center', padding: 10 },
+  categoryLoadingText: { color: '#444', marginLeft: 8, fontSize: 12 },
 });

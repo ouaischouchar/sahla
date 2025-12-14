@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { FlatList, Image, StyleSheet, Text, TouchableOpacity, View, ActivityIndicator } from 'react-native';
+import { FlatList, Image, StyleSheet, Text, TouchableOpacity, View, ActivityIndicator, Alert } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import supabase from '../../config/supabaseClient';
 import TaskerBottomNavBar from '../../components/TaskerBottomNavBar';
+import { useFocusEffect } from '@react-navigation/native';
 
 type ConversationItem = {
   id: string;
@@ -32,6 +33,7 @@ export default function TaskerMessages() {
   const [taskerId, setTaskerId] = useState<string | null>(null);
   const [conversations, setConversations] = useState<ConversationItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const ensureTasker = useCallback(async () => {
     const cached = await AsyncStorage.getItem('taskerId');
@@ -56,17 +58,17 @@ export default function TaskerMessages() {
       try {
         const { data, error } = await supabase
           .from('conversations')
-          .select(
-            `
-              id,
-              client:client (fullName, name, email),
-              messages:messages(order=created_at.desc, limit=1) (
-                content,
-                created_at
-              )
-            `
-          )
-          .eq('tasker_id', id);
+          .select(`
+            id,
+            client:client (fullName, email),
+            messages:messages (
+              content,
+              created_at
+            )
+          `)
+          .eq('tasker_id', id)
+          .order('created_at', { referencedTable: 'messages', ascending: false })
+          .limit(1, { referencedTable: 'messages' });
 
         if (error) {
           console.log('Conversations fetch error', error);
@@ -77,8 +79,7 @@ export default function TaskerMessages() {
         const mapped: ConversationItem[] =
           data?.map((c: any) => {
             const lastMsg = c.messages?.[0];
-            const clientName =
-              c.client?.fullName || c.client?.name || c.client?.email || 'Client';
+            const clientName = c.client?.fullName || c.client?.email || 'Client';
             return {
               id: c.id,
               clientName,
@@ -98,6 +99,45 @@ export default function TaskerMessages() {
     []
   );
 
+  const askDeleteConversation = (conversationId: string) => {
+    Alert.alert('Delete conversation', 'This will remove the entire chat history.', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: () => deleteConversation(conversationId),
+      },
+    ]);
+  };
+
+  const deleteConversation = async (conversationId: string) => {
+    const id = taskerId ?? (await ensureTasker());
+    if (!id) return;
+    setDeletingId(conversationId);
+    try {
+      await supabase.from('messages').delete().eq('conversation_id', conversationId);
+
+      const { error } = await supabase
+        .from('conversations')
+        .delete()
+        .eq('id', conversationId)
+        .eq('tasker_id', id);
+
+      if (error) {
+        console.log('Delete conversation error (tasker):', error);
+        Alert.alert('Error', 'Unable to delete conversation.');
+        return;
+      }
+
+      setConversations((prev) => prev.filter((c) => c.id !== conversationId));
+    } catch (err) {
+      console.log('Delete conversation exception (tasker):', err);
+      Alert.alert('Error', 'Unable to delete conversation.');
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
   useEffect(() => {
     const init = async () => {
       const id = await ensureTasker();
@@ -105,6 +145,20 @@ export default function TaskerMessages() {
     };
     init();
   }, [ensureTasker, fetchConversations]);
+
+  useFocusEffect(
+    useCallback(() => {
+      let isActive = true;
+      const refresh = async () => {
+        const id = await ensureTasker();
+        if (id && isActive) fetchConversations(id);
+      };
+      refresh();
+      return () => {
+        isActive = false;
+      };
+    }, [ensureTasker, fetchConversations])
+  );
 
   return (
     <View style={styles.screen}>
@@ -148,7 +202,20 @@ export default function TaskerMessages() {
                   {item.lastMessage}
                 </Text>
               </View>
-              <Ionicons name="chevron-forward" size={18} color="#9CA3AF" />
+              <View style={styles.rowActions}>
+                {deletingId === item.id ? (
+                  <ActivityIndicator size="small" color="#B91C1C" />
+                ) : (
+                  <TouchableOpacity
+                    style={styles.deleteBtn}
+                    onPress={() => askDeleteConversation(item.id)}
+                    activeOpacity={0.7}
+                  >
+                    <Ionicons name="trash-outline" size={18} color="#B91C1C" />
+                  </TouchableOpacity>
+                )}
+                <Ionicons name="chevron-forward" size={18} color="#9CA3AF" />
+              </View>
             </TouchableOpacity>
           )}
           ListEmptyComponent={
@@ -201,6 +268,12 @@ const styles = StyleSheet.create({
   name: { fontSize: 15, fontWeight: '600', color: '#0C3A2D' },
   time: { color: '#6B7280', fontSize: 12 },
   last: { color: '#4B5563', marginTop: 4 },
+  rowActions: { flexDirection: 'row', alignItems: 'center', gap: 10, marginLeft: 8 },
+  deleteBtn: {
+    padding: 6,
+    borderRadius: 10,
+    backgroundColor: '#FEE2E2',
+  },
   loadingBox: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 12 },
   loadingText: { color: '#0C3A2D', fontWeight: '600' },
   empty: { alignItems: 'center', marginTop: 40, gap: 6 },

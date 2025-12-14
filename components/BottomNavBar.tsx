@@ -1,7 +1,9 @@
 import { Ionicons } from '@expo/vector-icons';
 import { usePathname, useRouter } from 'expo-router';
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { LayoutChangeEvent, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import supabase from '../config/supabaseClient';
 
 type TabKey = 'home' | 'posts' | 'messages';
 
@@ -28,6 +30,7 @@ export default function BottomNavBar() {
   const router = useRouter();
   const pathname = usePathname();
   const [barWidth, setBarWidth] = useState(0);
+  const [hasUnread, setHasUnread] = useState(false);
 
   const [tabCenters, setTabCenters] = useState<Record<TabKey, number>>({
     home: 0,
@@ -41,6 +44,55 @@ export default function BottomNavBar() {
     if (tab === activeTab) return;
     router.replace(tabRoutes[tab]);
   };
+
+  useEffect(() => {
+    let cancelled = false;
+    const fetchUnread = async () => {
+      try {
+        const clientId = await AsyncStorage.getItem('clientId');
+        if (!clientId) {
+          if (!cancelled) setHasUnread(false);
+          return;
+        }
+
+        const { data, error } = await supabase
+          .from('conversations')
+          .select(`
+            id,
+            messages:messages (
+              sender_type,
+              created_at
+            )
+          `)
+          .eq('client_id', clientId)
+          .order('created_at', { referencedTable: 'messages', ascending: false })
+          .limit(1, { referencedTable: 'messages' });
+
+        if (cancelled) return;
+
+        if (error) {
+          console.log('Unread conversations fetch error:', error);
+          setHasUnread(false);
+          return;
+        }
+
+        const unread = data?.some(
+          (conv: any) => conv.messages?.[0]?.sender_type === 'tasker'
+        );
+        setHasUnread(unread ?? false);
+      } catch (err) {
+        if (!cancelled) {
+          console.log('Unread conversations fetch exception:', err);
+          setHasUnread(false);
+        }
+      }
+    };
+
+    fetchUnread();
+    return () => {
+      cancelled = true;
+    };
+  }, [pathname]);
 
   const recordCenter = (tab: TabKey) => (e: LayoutChangeEvent) => {
     const { x, width } = e.nativeEvent.layout;
@@ -154,7 +206,7 @@ export default function BottomNavBar() {
               size={32}
               color="#D9D9D9"
             />
-            <View style={styles.badge} />
+            {hasUnread && activeTab !== 'messages' ? <View style={styles.badge} /> : null}
             </View>
             <Text style={styles.label}>messages</Text>
             {activeTab === 'messages' && <View style={styles.dot} />}

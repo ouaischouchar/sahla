@@ -135,7 +135,11 @@ export default function CategoriesScreen() {
         ) : (
           <View style={styles.grid}>
             {categories.map((c) => (
-              <View key={c.id} style={styles.card}>
+              <TouchableOpacity
+                key={c.id}
+                style={styles.card}
+                onPress={() => router.push({ pathname: '/nav/taskers', params: { category: c.name } })}
+              >
                 {c.logo ? (
                   c.isSvg ? (
                     <SvgUri uri={c.logo} width={36} height={36} fill="#0C3A2D" color="#0C3A2D" stroke="#0C3A2D" />
@@ -146,7 +150,7 @@ export default function CategoriesScreen() {
                   <Ionicons name="grid-outline" size={24} color="#0C3A2D" />
                 )}
                 <Text style={styles.cardText}>{c.name}</Text>
-              </View>
+              </TouchableOpacity>
             ))}
           </View>
         )}

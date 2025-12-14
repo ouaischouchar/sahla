@@ -14,6 +14,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import supabase from '../../config/supabaseClient';
+import { useFocusEffect } from '@react-navigation/native';
 
 type MessageRow = {
   id: string;
@@ -27,16 +28,23 @@ export default function ClientChat() {
   const router = useRouter();
   const { id, title } = useLocalSearchParams<{ id: string; title?: string }>();
   const [clientId, setClientId] = useState<string | null>(null);
+  const clientIdRef = useRef<string | null>(null);
   const [messages, setMessages] = useState<MessageRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
   const [input, setInput] = useState('');
+  const [notificationsEnabled, setNotificationsEnabled] = useState(false);
+  const notificationsModuleRef = useRef<any>(null);
 
   const listRef = useRef<FlatList>(null);
+  const realtimeChannel = useRef<ReturnType<typeof supabase.channel> | null>(null);
 
   const ensureClient = useCallback(async () => {
+    if (clientIdRef.current) return clientIdRef.current;
+
     const cached = await AsyncStorage.getItem('clientId');
     if (cached) {
+      clientIdRef.current = cached;
       setClientId(cached);
       return cached;
     }
@@ -44,6 +52,7 @@ export default function ClientChat() {
     const sessionId = data.session?.user?.id ?? null;
     if (sessionId) {
       await AsyncStorage.setItem('clientId', sessionId);
+      clientIdRef.current = sessionId;
       setClientId(sessionId);
       return sessionId;
     }
@@ -51,9 +60,9 @@ export default function ClientChat() {
     return null;
   }, [router]);
 
-  const fetchMessages = useCallback(async () => {
+  const fetchMessages = useCallback(async (silent = false) => {
     if (!id) return;
-    setLoading(true);
+    if (!silent) setLoading(true);
     try {
       const { data, error } = await supabase
         .from('messages')
@@ -72,13 +81,91 @@ export default function ClientChat() {
       console.log('Fetch messages exception', err);
       setMessages([]);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
-  }, [id]);
+  }, [id, clientId, notificationsEnabled, title]);
 
   useEffect(() => {
     ensureClient().then(() => fetchMessages());
   }, [ensureClient, fetchMessages]);
+
+  useEffect(() => {
+    let mounted = true;
+    const initNotifications = async () => {
+      if (Platform.OS === 'web') {
+        setNotificationsEnabled(false);
+        return;
+      }
+      try {
+        const mod = await import('expo-notifications');
+        if (!mounted) return;
+        notificationsModuleRef.current = mod;
+        const { status } = await mod.requestPermissionsAsync();
+        if (!mounted) return;
+        setNotificationsEnabled(status === 'granted');
+      } catch (err) {
+        console.log('Notification module load error (client):', err);
+        if (mounted) setNotificationsEnabled(false);
+      }
+    };
+    initNotifications();
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
+      const refresh = async () => {
+        const ok = await ensureClient();
+        if (ok && active) fetchMessages(true);
+      };
+      refresh();
+      return () => {
+        active = false;
+      };
+    }, [ensureClient, fetchMessages])
+  );
+
+  useEffect(() => {
+    if (!id) return;
+    const channel = supabase
+      .channel(`conversation-${id}-client`)
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'messages', filter: `conversation_id=eq.${id}` },
+        (payload) => {
+          const newMessage = payload.new as MessageRow;
+          setMessages((prev) => {
+            if (prev.some((msg) => msg.id === newMessage.id)) return prev;
+            return [...prev, newMessage];
+          });
+          setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 50);
+
+          const currentId = clientIdRef.current || clientId;
+          if (
+            notificationsEnabled &&
+            newMessage.sender_type === 'tasker' &&
+            newMessage.sender_id !== currentId
+          ) {
+            notificationsModuleRef.current?.scheduleNotificationAsync({
+              content: {
+                title: String(title || 'New message'),
+                body: newMessage.content || 'You have a new message',
+              },
+              trigger: null,
+            });
+          }
+        }
+      )
+      .subscribe();
+    realtimeChannel.current = channel;
+    return () => {
+      if (channel) supabase.removeChannel(channel);
+      realtimeChannel.current = null;
+    };
+  }, [id]);
 
   const handleSend = async () => {
     const senderId = clientId ?? (await ensureClient());
@@ -99,8 +186,17 @@ export default function ClientChat() {
         console.log('Send message error', error);
         return;
       }
+      const optimistic: MessageRow = {
+        id: `${Date.now()}`,
+        content: text,
+        sender_id: senderId,
+        sender_type: 'client',
+        created_at: new Date().toISOString(),
+      };
+      setMessages((prev) => [...prev, optimistic]);
+      setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 50);
       setInput('');
-      await fetchMessages();
+      await fetchMessages(true);
     } catch (err) {
       console.log('Send message exception', err);
     } finally {
@@ -109,7 +205,8 @@ export default function ClientChat() {
   };
 
   const renderItem = ({ item }: { item: MessageRow }) => {
-    const isMine = item.sender_id === clientId && item.sender_type === 'client';
+    const currentId = clientIdRef.current || clientId;
+    const isMine = item.sender_id === currentId && item.sender_type === 'client';
     return (
       <View style={[styles.bubble, isMine ? styles.bubbleMine : styles.bubbleTheirs]}>
         <Text style={isMine ? styles.bubbleTextMine : styles.bubbleText}>{item.content}</Text>

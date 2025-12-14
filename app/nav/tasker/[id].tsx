@@ -10,6 +10,7 @@ import {
   TextInput,
   TouchableOpacity,
   View,
+  Linking,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -27,6 +28,10 @@ type Tasker = {
   ratings: number | null;
   profile_picture: string | null;
   city?: string | null;
+  category?: string | null;
+  email?: string | null;
+  phone?: string | null;
+  source: 'tasker' | 'rtasker';
 };
 
 type Review = {
@@ -35,6 +40,13 @@ type Review = {
   comment: string | null;
   client_id: string | null;
   fullName: string;
+};
+
+type TaskerPost = {
+  id: string;
+  title: string;
+  description: string;
+  imageUrl: string | null;
 };
 
 export default function TaskerDetails() {
@@ -53,6 +65,10 @@ export default function TaskerDetails() {
   const [showRatingBox, setShowRatingBox] = useState(false);
   const [showAllReviews, setShowAllReviews] = useState(false);
   const [myReview, setMyReview] = useState<Review | null>(null);
+  const [taskerPosts, setTaskerPosts] = useState<TaskerPost[]>([]);
+  const [postsLoading, setPostsLoading] = useState(false);
+  const [startingConversation, setStartingConversation] = useState(false);
+  const [conversationTaskerId, setConversationTaskerId] = useState<string | null>(null);
 
   useEffect(() => {
     const boot = async () => {
@@ -78,31 +94,122 @@ export default function TaskerDetails() {
         console.log('Auth check failed:', err);
       }
 
-      fetchTasker(id);
-      loadReviews(id);
+      const source = await fetchTasker(id);
+      await loadTaskerPosts(id);
+      if (source === 'rtasker') {
+        loadReviews(id);
+      } else {
+        setReviews([]);
+        setMyReview(null);
+      }
     };
 
     boot();
   }, [id]);
 
-  const fetchTasker = async (taskerId: string) => {
+  const resolveTaskerPostImage = (value: string | null) => {
+    if (!value) return null;
+    const trimmed = value.trim();
+    if (/^https?:\/\//i.test(trimmed)) return trimmed;
+    const withoutBase = trimmed
+      .replace(/^https?:\/\/[^/]+\/storage\/v1\/object\/public\/post\//i, '')
+      .replace(/^post\//i, '')
+      .replace(/^\/+/, '');
+    const { data } = supabase.storage.from('post').getPublicUrl(withoutBase);
+    return data?.publicUrl ?? trimmed;
+  };
+
+  const fetchTasker = async (taskerId: string): Promise<'tasker' | 'rtasker' | null> => {
     setLoading(true);
     try {
       const { data, error } = await supabase
         .from('rtasker')
-        .select('id, name, description, price, ratings, profile_picture, city')
+        .select('id, name, description, price, ratings, profile_picture, city, category, email, phone')
         .eq('id', taskerId)
         .maybeSingle();
 
-      if (error) {
-        console.log('Error fetching tasker by id:', error.message);
-      } else {
-        setTasker(data as Tasker);
+      if (data) {
+        setTasker({ ...(data as any), source: 'rtasker' });
+        const { data: baseTasker, error: baseError } = await supabase
+          .from('tasker')
+          .select('id')
+          .eq('id', taskerId)
+          .maybeSingle();
+
+        if (baseTasker?.id) {
+          setConversationTaskerId(baseTasker.id);
+          return 'tasker';
+        }
+        if (baseError) console.log('tasker lookup for conversation failed:', baseError.message);
+        setConversationTaskerId(null);
+        return 'rtasker';
       }
+      if (error) console.log('rtasker fetch error:', error.message);
+
+      const { data: fallback, error: fallbackError } = await supabase
+        .from('tasker')
+        .select('id, name, description, ratings, profile_picture, category, email, phone')
+        .eq('id', taskerId)
+        .maybeSingle();
+
+      if (fallback) {
+        setTasker({
+          id: fallback.id,
+          name: fallback.name,
+          description: fallback.description,
+          price: null,
+          ratings: fallback.ratings ?? null,
+          profile_picture: fallback.profile_picture,
+          city: fallback.category ?? null,
+          category: fallback.category ?? null,
+          email: fallback.email ?? null,
+          phone: fallback.phone ?? null,
+          source: 'tasker',
+        });
+        setConversationTaskerId(fallback.id);
+        return 'tasker';
+      }
+      if (fallbackError) console.log('tasker fetch error:', fallbackError.message);
+
+      setTasker(null);
+      return null;
     } catch (err) {
       console.log('Unexpected error fetching tasker detail:', err);
+      setTasker(null);
+      return null;
     } finally {
       setLoading(false);
+    }
+  };
+
+  const loadTaskerPosts = async (taskerId: string) => {
+    setPostsLoading(true);
+    try {
+      const { data, error } = await supabase
+        .from('taskerpost')
+        .select('id, title, description, pictures')
+        .eq('tasker_id', taskerId)
+        .order('id', { ascending: false });
+
+      if (error) {
+        console.log('Tasker posts fetch error:', error.message);
+        setTaskerPosts([]);
+        return;
+      }
+
+      const mapped =
+        data?.map((item) => ({
+          id: item.id,
+          title: item.title || 'Tasker post',
+          description: item.description || '',
+          imageUrl: resolveTaskerPostImage(item.pictures ?? null),
+        })) ?? [];
+      setTaskerPosts(mapped);
+    } catch (err) {
+      console.log('Tasker posts fetch exception:', err);
+      setTaskerPosts([]);
+    } finally {
+      setPostsLoading(false);
     }
   };
 
@@ -251,6 +358,63 @@ export default function TaskerDetails() {
   const priceText = tasker?.price ? `${tasker.price} USD/HOUR` : 'Price N/A';
   const ratingText = tasker?.ratings ? `${tasker.ratings} / 5` : 'No ratings';
 
+  const startConversation = async () => {
+    const targetTaskerId = conversationTaskerId ?? tasker?.id;
+    if (!targetTaskerId) {
+      Alert.alert('Unavailable', 'This tasker has not completed registration yet.');
+      return;
+    }
+    const cId = clientId ?? (await ensureClient());
+    if (!cId) return;
+    setStartingConversation(true);
+    try {
+      const { data: existing, error } = await supabase
+        .from('conversations')
+        .select('id')
+        .eq('client_id', cId)
+        .eq('tasker_id', targetTaskerId)
+        .maybeSingle();
+
+      if (error) {
+        console.log('Conversation lookup error:', error.message);
+        Alert.alert('Error', 'Unable to start conversation.');
+        setStartingConversation(false);
+        return;
+      }
+
+      let conversationId = existing?.id;
+      if (!conversationId) {
+        const { data: inserted, error: insertError } = await supabase
+          .from('conversations')
+          .insert([{ client_id: cId, tasker_id: targetTaskerId }])
+          .select('id')
+          .single();
+
+        if (insertError) {
+          console.log('Conversation insert error:', insertError.message);
+          Alert.alert('Error', 'Unable to start conversation.');
+          setStartingConversation(false);
+          return;
+        }
+        conversationId = inserted?.id ?? null;
+      }
+
+      if (conversationId) {
+        router.push({
+          pathname: '/messengerie/[id]',
+          params: { id: conversationId, title: tasker.name || 'Tasker' },
+        });
+      } else {
+        Alert.alert('Error', 'Unable to open conversation.');
+      }
+    } catch (err) {
+      console.log('Conversation start exception:', err);
+      Alert.alert('Error', 'Unable to start conversation.');
+    } finally {
+      setStartingConversation(false);
+    }
+  };
+
   return (
     <View style={styles.screen}>
       <View style={styles.header}>
@@ -287,17 +451,49 @@ export default function TaskerDetails() {
                 <Ionicons name="location-outline" size={16} color="#0C3A2D" />
                 <Text style={styles.metaText}>{tasker.city || 'City not provided'}</Text>
               </View>
+              {tasker.email ? (
+                <TouchableOpacity
+                  style={styles.metaRow}
+                  onPress={() => Linking.openURL(`mailto:${tasker.email}`)}
+                >
+                  <Ionicons name="mail-outline" size={16} color="#0C3A2D" />
+                  <Text style={[styles.metaText, styles.linkText]}>{tasker.email}</Text>
+                </TouchableOpacity>
+              ) : null}
+              {tasker.phone ? (
+                <TouchableOpacity
+                  style={styles.metaRow}
+                  onPress={() => Linking.openURL(`tel:${tasker.phone}`)}
+                >
+                  <Ionicons name="call-outline" size={16} color="#0C3A2D" />
+                  <Text style={[styles.metaText, styles.linkText]}>{tasker.phone}</Text>
+                </TouchableOpacity>
+              ) : null}
               <View style={styles.metaRow}>
                 <Ionicons name="checkmark-done-outline" size={16} color="#0C3A2D" />
                 <Text style={styles.metaText}>2 similar jobs completed</Text>
               </View>
 
               <View style={styles.actionRow}>
-                <TouchableOpacity style={[styles.actionBtn, { backgroundColor: '#0C3A2D' }]}>
-                  <Text style={styles.actionText}>Message</Text>
+                <TouchableOpacity
+                  style={[styles.actionBtn, { backgroundColor: '#0C3A2D' }]}
+                  onPress={startConversation}
+                  disabled={startingConversation}
+                >
+                  {startingConversation ? (
+                    <ActivityIndicator color="#fff" />
+                  ) : (
+                    <Text style={styles.actionText}>Message</Text>
+                  )}
                 </TouchableOpacity>
-                <TouchableOpacity style={[styles.actionBtn, styles.hireBtn]}>
-                  <Text style={[styles.actionText, { color: '#0C3A2D' }]}>Hire</Text>
+                <TouchableOpacity
+                  style={[styles.actionBtn, styles.hireBtn]}
+                  onPress={startConversation}
+                  disabled={startingConversation}
+                >
+                  <Text style={[styles.actionText, { color: '#0C3A2D' }]}>
+                    {startingConversation ? 'Please wait' : 'Hire'}
+                  </Text>
                 </TouchableOpacity>
               </View>
             </View>
@@ -332,6 +528,34 @@ export default function TaskerDetails() {
                   <Image key={idx} source={img} style={styles.portfolioImg} />
                 ))}
               </View>
+              <View style={[styles.sectionHeaderRow, { marginTop: 20 }]}>
+                <Text style={styles.sectionTitle}>Posts</Text>
+                {taskerPosts.length > 0 && (
+                  <Text style={styles.viewAll}>{taskerPosts.length} posts</Text>
+                )}
+              </View>
+              {postsLoading ? (
+                <View style={styles.postsLoading}>
+                  <ActivityIndicator color="#0C3A2D" />
+                  <Text style={styles.postsLoadingText}>Loading posts...</Text>
+                </View>
+              ) : taskerPosts.length === 0 ? (
+                <Text style={styles.postsEmpty}>No posts yet.</Text>
+              ) : (
+                taskerPosts.map((post) => (
+                  <View key={post.id} style={styles.postCard}>
+                    {post.imageUrl ? (
+                      <Image source={{ uri: post.imageUrl }} style={styles.postImageLarge} />
+                    ) : (
+                      <View style={[styles.postImageLarge, styles.postImagePlaceholder]}>
+                        <Ionicons name="image-outline" size={28} color="#9CA3AF" />
+                      </View>
+                    )}
+                    <Text style={styles.postTitleText}>{post.title}</Text>
+                    <Text style={styles.postDescText}>{post.description}</Text>
+                  </View>
+                ))
+              )}
             </View>
           ) : (
             <View style={styles.section}>
@@ -488,6 +712,7 @@ const styles = StyleSheet.create({
   ratingText: { color: '#0C3A2D', fontSize: 13 },
   metaRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4 },
   metaText: { color: '#0C3A2D', fontSize: 13 },
+  linkText: { textDecorationLine: 'underline' },
   price: { marginTop: 6, color: '#0C3A2D', fontWeight: '600' },
   actionRow: { flexDirection: 'row', gap: 10, marginTop: 12, width: '100%' },
   actionBtn: {
@@ -518,6 +743,14 @@ const styles = StyleSheet.create({
   portfolioRow: { flexDirection: 'row', gap: 10, marginTop: 10 },
   portfolioImg: { width: 90, height: 70, borderRadius: 10, backgroundColor: '#ddd' },
   viewAll: { color: '#0C3A2D', fontWeight: '600' },
+  postsLoading: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10 },
+  postsLoadingText: { color: '#0C3A2D', fontWeight: '600' },
+  postsEmpty: { color: '#6B7280', marginTop: 10 },
+  postCard: { marginTop: 12, backgroundColor: '#F9FAFB', borderRadius: 12, padding: 10 },
+  postImageLarge: { width: '100%', height: 180, borderRadius: 12, backgroundColor: '#E5E7EB' },
+  postImagePlaceholder: { alignItems: 'center', justifyContent: 'center' },
+  postTitleText: { fontWeight: '700', color: '#0C3A2D', marginTop: 10 },
+  postDescText: { color: '#4B5563', marginTop: 4 },
   reviewCard: { marginBottom: 12 },
   reviewHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 4 },
   reviewName: { fontWeight: 'bold', color: '#0C3A2D', marginRight: 8 },
