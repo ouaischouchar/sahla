@@ -148,6 +148,13 @@ export default function TaskerLog() {
           </TouchableOpacity>
         </View>
 
+        <TouchableOpacity
+          style={{ alignSelf: "flex-end", marginTop: 6 }}
+          onPress={() => router.push("/tasker/resetPassword")}
+        >
+          <Text style={styles.signupLink}>Forgot password?</Text>
+        </TouchableOpacity>
+
         <TouchableOpacity style={styles.loginBtn} onPress={handleLogin}>
           <Text style={styles.loginText}>Log in</Text>
         </TouchableOpacity>

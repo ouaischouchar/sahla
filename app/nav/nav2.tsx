@@ -41,7 +41,9 @@ export default function Nav1() {
 
   const [username, setUsername] = useState('');
   const [userEmail, setUserEmail] = useState('');
+  const [profilePic, setProfilePic] = useState<string | null>(null);
   const [loadingName, setLoadingName] = useState(true);
+  const [language, setLanguage] = useState<'en' | 'ar'>('en');
 
   const [categories, setCategories] = useState<
     { id: string; name: string; logo: string | null; isSvg: boolean }[]
@@ -89,6 +91,28 @@ export default function Nav1() {
     return data?.publicUrl ?? null;
   };
 
+  const resolveProfilePicture = (value: string | null) => {
+    if (!value) return null;
+    const trimmed = value.trim();
+    if (/^https?:\/\//i.test(trimmed)) return trimmed;
+
+    // Handle paths that already contain bucket info
+    const storageMatch = trimmed.match(
+      /^https?:\/\/[^/]+\/storage\/v1\/object\/public\/([^/]+)\/(.+)$/i
+    );
+    if (storageMatch) {
+      const [, bucket, path] = storageMatch;
+      const cleanedPath = path.replace(/^\/+/, '');
+      const { data } = supabase.storage.from(bucket).getPublicUrl(cleanedPath);
+      return data?.publicUrl ?? trimmed;
+    }
+
+    // Fallback assuming the common bucket name
+    const cleaned = trimmed.replace(/^profile-pictures\//i, '').replace(/^\/+/, '');
+    const { data } = supabase.storage.from('profile-pictures').getPublicUrl(cleaned);
+    return data?.publicUrl ?? trimmed;
+  };
+
   /* -------------------- FETCH TASKER NAME -------------------- */
 
   const fetchFullName = useCallback(async () => {
@@ -100,9 +124,13 @@ export default function Nav1() {
       const storedId = await AsyncStorage.getItem('taskerId');
       const storedEmail = await AsyncStorage.getItem('taskerEmail');
       const cachedName = await AsyncStorage.getItem('taskerName');
+      const cachedProfile = await AsyncStorage.getItem('taskerProfilePic');
+      const storedLang = await AsyncStorage.getItem('appLang');
 
       if (cachedName) setUsername(cachedName);
       if (storedEmail) setUserEmail(storedEmail);
+      if (cachedProfile) setProfilePic(cachedProfile);
+      if (storedLang === 'en' || storedLang === 'ar') setLanguage(storedLang);
 
       const userId = user?.id || storedId;
       if (!userId) {
@@ -112,7 +140,7 @@ export default function Nav1() {
 
       const { data } = await supabase
         .from('tasker')
-        .select('name, email')
+        .select('name, email, profile_picture')
         .eq('id', userId)
         .maybeSingle();
 
@@ -120,11 +148,15 @@ export default function Nav1() {
         setUsername(data.name);
         if (data.email) setUserEmail(data.email);
 
+        const resolvedProfile = resolveProfilePicture(data.profile_picture ?? null);
+        setProfilePic(resolvedProfile || null);
+
         await AsyncStorage.multiSet([
           ['taskerName', data.name],
           ['taskerFullname', data.name],
           ['taskerId', userId],
           ['taskerEmail', data.email || storedEmail || ''],
+          ['taskerProfilePic', resolvedProfile || ''],
         ]);
       }
     } catch (err) {
@@ -133,6 +165,11 @@ export default function Nav1() {
       setLoadingName(false);
     }
   }, []);
+
+  const changeLanguage = async (lang: 'en' | 'ar') => {
+    setLanguage(lang);
+    await AsyncStorage.setItem('appLang', lang);
+  };
 
   /* -------------------- FETCH CATEGORIES -------------------- */
 
@@ -244,6 +281,7 @@ export default function Nav1() {
       'taskerFullname',
       'taskerName',
       'taskerPhone',
+      'taskerProfilePic',
     ]);
     setShowMenu(false);
     router.replace('/tasker/taskLog');
@@ -428,6 +466,13 @@ export default function Nav1() {
         visible={showMenu}
         username={username || 'Tasker'}
         email={userEmail || 'Signed in'}
+        avatarUrl={profilePic || undefined}
+        language={language}
+        onChangeLanguage={changeLanguage}
+        onPressAccount={() => {
+          setShowMenu(false);
+          router.push('/tasker/account');
+        }}
         onClose={() => setShowMenu(false)}
         onLogout={handleLogout}
       />
