@@ -14,10 +14,12 @@ import {
   TouchableOpacity,
   View,
   Alert,
+  ActivityIndicator,
 } from 'react-native';
 import { BlurView } from 'expo-blur';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import supabase from '../../config/supabaseClient';
+import { SvgUri } from 'react-native-svg';
 
 import BottomNavBar from '../../components/BottomNavBar';
 import ahmed from "../../assets/ahmed.jpg";
@@ -32,6 +34,15 @@ import l2 from "../../assets/logo2.png";
 
 const { width } = Dimensions.get('window');
 
+type TaskerFeedPost = {
+  id: string;
+  title: string;
+  description: string;
+  imageUrl: string | null;
+  taskerName: string;
+  taskerAvatar: string | null;
+};
+
 export default function Nav1() {
   const router = useRouter();
   const [showNotifs, setShowNotifs] = useState(false);
@@ -41,6 +52,15 @@ export default function Nav1() {
   const [taskersRemote, setTaskersRemote] = useState([]);
   const [loadingTaskers, setLoadingTaskers] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [categories, setCategories] = useState<
+    { id: string; name: string; logo: string | null; isSvg: boolean }[]
+  >([]);
+  const [categoriesLoading, setCategoriesLoading] = useState(false);
+  const [categoriesError, setCategoriesError] = useState('');
+  const [taskerPosts, setTaskerPosts] = useState<TaskerFeedPost[]>([]);
+  const [taskerPostsLoading, setTaskerPostsLoading] = useState(false);
+  const [taskerPostsError, setTaskerPostsError] = useState('');
+  const [expandedPosts, setExpandedPosts] = useState<Record<string, boolean>>({});
 
   const fetchFullName = useCallback(async () => {
     setLoadingName(true);
@@ -91,6 +111,130 @@ export default function Nav1() {
     }
   }, []);
 
+  const resolveCategoryLogo = (value: string | null) => {
+    if (!value) return null;
+    if (/^https?:\/\//i.test(value)) return value;
+    const cleaned = value.replace(/^rtasker\//i, '').replace(/^\/+/, '');
+    const { data } = supabase.storage.from('rtasker').getPublicUrl(cleaned);
+    return data?.publicUrl || null;
+  };
+
+  const decorateLogo = (value: string | null) => {
+    const resolved = resolveCategoryLogo(value);
+    const isSvg = resolved?.toLowerCase().includes('.svg') ?? false;
+    return { resolved, isSvg };
+  };
+
+  /* -------------------- TASKER POSTS HELPERS -------------------- */
+  const resolveTaskerPostImage = (value: string | null) => {
+    if (!value) return null;
+    const trimmed = value.trim();
+    if (/^https?:\/\//i.test(trimmed)) return trimmed;
+    const withoutBase = trimmed
+      .replace(/^https?:\/\/[^/]+\/storage\/v1\/object\/public\/post\//i, '')
+      .replace(/^post\//i, '')
+      .replace(/^\/+/, '');
+    const { data } = supabase.storage.from('post').getPublicUrl(withoutBase);
+    return data?.publicUrl ?? trimmed;
+  };
+
+  const resolveTaskerAvatar = (value: string | null) => {
+    if (!value) return null;
+    const trimmed = value.trim();
+    if (/^https?:\/\//i.test(trimmed)) return trimmed;
+
+    const storageMatch = trimmed.match(
+      /^https?:\/\/[^/]+\/storage\/v1\/object\/public\/([^/]+)\/(.+)$/i
+    );
+    if (storageMatch) {
+      const [, bucket, path] = storageMatch;
+      const cleanedPath = path.replace(/^\/+/, '');
+      const { data } = supabase.storage.from(bucket).getPublicUrl(cleanedPath);
+      return data?.publicUrl ?? trimmed;
+    }
+
+    const cleaned = trimmed.replace(/^profile-pictures\//i, '').replace(/^\/+/, '');
+    const { data } = supabase.storage.from('profile-pictures').getPublicUrl(cleaned);
+    return data?.publicUrl ?? trimmed;
+  };
+
+  const fetchCategories = useCallback(async (limit?: number) => {
+    setCategoriesLoading(true);
+    setCategoriesError('');
+    try {
+      const query = supabase.from('category').select('id, category, logo');
+      const { data, error } = limit ? await query.limit(limit) : await query;
+      if (error) {
+        setCategoriesError('Unable to load categories');
+        setCategories([]);
+        return;
+      }
+      const mapped =
+        data?.map((item, idx) => {
+          const logoInfo = decorateLogo(item.logo);
+          return {
+            id: item.id || `${idx}`,
+            name: item.category || 'Category',
+            logo: logoInfo.resolved,
+            isSvg: logoInfo.isSvg,
+          };
+        }) ?? [];
+      setCategories(mapped);
+    } catch (err) {
+      setCategoriesError('Unable to load categories');
+      setCategories([]);
+    } finally {
+      setCategoriesLoading(false);
+    }
+  }, []);
+
+  /* -------------------- FETCH TASKER POSTS -------------------- */
+  const fetchTaskerPosts = useCallback(async () => {
+    setTaskerPostsLoading(true);
+    setTaskerPostsError('');
+    try {
+      const { data, error } = await supabase
+        .from('taskerpost')
+        .select(`
+          id,
+          title,
+          description,
+          pictures,
+          tasker_id,
+          tasker:tasker_id (
+            name,
+            profile_picture
+          )
+        `)
+        .order('id', { ascending: false });
+
+      if (error) {
+        console.log('tasker posts fetch error:', error);
+        setTaskerPostsError('Unable to load tasker posts');
+        setTaskerPosts([]);
+        return;
+      }
+
+      const mapped =
+        data?.map((p) => ({
+          id: p.id,
+          title: p.title || 'Tasker post',
+          description: p.description || '',
+          imageUrl: resolveTaskerPostImage(p.pictures ?? null),
+          taskerName: p.tasker?.name || 'Tasker',
+          taskerAvatar: resolveTaskerAvatar(p.tasker?.profile_picture ?? null),
+        })) ?? [];
+
+      setTaskerPosts(mapped);
+    } catch (err) {
+      console.log('tasker posts fetch exception:', err);
+      setTaskerPostsError('Unable to load tasker posts');
+      setTaskerPosts([]);
+    } finally {
+      setTaskerPostsLoading(false);
+    }
+  }, []);
+
   const fetchTaskers = async () => {
     setLoadingTaskers(true);
     try {
@@ -113,7 +257,7 @@ export default function Nav1() {
 
   const onRefresh = async () => {
     setRefreshing(true);
-    await Promise.all([fetchFullName(), fetchTaskers()]);
+    await Promise.all([fetchFullName(), fetchTaskers(), fetchCategories(5), fetchTaskerPosts()]);
     setRefreshing(false);
   };
 
@@ -140,7 +284,9 @@ export default function Nav1() {
 
     fetchFullName();
     fetchTaskers();
-  }, [fetchFullName]);
+    fetchCategories(5);
+    fetchTaskerPosts();
+  }, [fetchFullName, fetchCategories, fetchTaskerPosts]);
 
   const handleLogout = async () => {
     try {
@@ -203,7 +349,7 @@ export default function Nav1() {
           <View style={styles.sectionHeader}>
             <Text style={styles.sectionTitle}>Recommended Taskers</Text>
             <TouchableOpacity>
-              <Text style={styles.viewAll} onPress={() => router.push("/nav/taskers")}>View all →</Text>
+              <Text style={styles.viewAll} onPress={() => router.push("/nav/taskers")}>View all</Text>
             </TouchableOpacity>
           </View>
 
@@ -245,27 +391,96 @@ export default function Nav1() {
         <View style={styles.section}>
           <View style={styles.sectionHeader}>
             <Text style={styles.sectionTitle}>Categories</Text>
-            <TouchableOpacity>
-              <Text style={styles.viewAll} onPress={() => router.push("/nav/nav2")}>View all →</Text>
+            <TouchableOpacity onPress={() => router.push('/nav/categories')}>
+              <Text style={styles.viewAll}>View all</Text>
             </TouchableOpacity>
           </View>
 
           <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-            {categories.map((c, i) => (
-              <View key={i} style={styles.category}>
-                <Ionicons name={c.icon} size={28} color="#fff" onPress={() => router.push("/nav/nav2")} />
-                <Text style={styles.categoryText}>{c.name}</Text>
+            {categoriesLoading ? (
+              <View style={styles.categoryLoadingBox}>
+                <ActivityIndicator color="#0C3A2D" />
+                <Text style={styles.categoryLoadingText}>Loading...</Text>
               </View>
-            ))}
+            ) : categoriesError ? (
+              <Text style={styles.categoryLoadingText}>{categoriesError}</Text>
+            ) : (
+              categories.map((c) => (
+                <View key={c.id} style={styles.category}>
+                  {c.logo ? (
+                    c.isSvg ? (
+                      <SvgUri uri={c.logo} width={36} height={36} />
+                    ) : (
+                      <Image source={{ uri: c.logo }} style={styles.categoryLogo} />
+                    )
+                  ) : (
+                    <Ionicons name="grid-outline" size={28} color="#fff" />
+                  )}
+                  <Text style={styles.categoryText}>{c.name}</Text>
+                </View>
+              ))
+            )}
           </ScrollView>
         </View>
 
-        {/* POST SECTION */}
+        {/* TASKER POSTS (FEED) */}
         <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Taskers looking jobs</Text>
-          {posts.map((post, i) => (
-            <InstagramPost key={i} post={post} router={router} />
-          ))}
+          <Text style={styles.sectionTitle}>Tasker posts</Text>
+          {taskerPostsLoading ? (
+            <View style={styles.feedLoading}>
+              <ActivityIndicator color="#0C3A2D" />
+              <Text style={styles.categoryLoadingText}>Loading...</Text>
+            </View>
+          ) : taskerPostsError ? (
+            <Text style={styles.categoryLoadingText}>{taskerPostsError}</Text>
+          ) : taskerPosts.length === 0 ? (
+            <Text style={styles.categoryLoadingText}>No tasker posts yet.</Text>
+          ) : (
+            taskerPosts.map((post) => {
+              const expanded = expandedPosts[post.id];
+              const desc = post.description || '';
+              const shouldTrim = desc.length > 140;
+              const displayDesc = shouldTrim && !expanded ? `${desc.slice(0, 140)}...` : desc;
+
+              return (
+                <View key={post.id} style={styles.postCard}>
+                  <View style={styles.postHeader}>
+                    <View style={styles.postAvatar}>
+                      {post.taskerAvatar ? (
+                        <Image source={{ uri: post.taskerAvatar }} style={styles.postAvatarImg} />
+                      ) : (
+                        <Ionicons name="person-circle-outline" size={36} color="#0C3A2D" />
+                      )}
+                    </View>
+                    <View>
+                      <Text style={styles.postName}>{post.taskerName}</Text>
+                      <Text style={styles.postSub}>Tasker</Text>
+                    </View>
+                  </View>
+
+                  {post.imageUrl ? (
+                    <Image source={{ uri: post.imageUrl }} style={styles.postImage} />
+                  ) : null}
+
+                  <Text style={styles.postTitle}>{post.title}</Text>
+                  <Text style={styles.postDesc}>{displayDesc}</Text>
+                  {shouldTrim ? (
+                    <Text
+                      style={styles.seeMore}
+                      onPress={() =>
+                        setExpandedPosts((prev) => ({
+                          ...prev,
+                          [post.id]: !expanded,
+                        }))
+                      }
+                    >
+                      {expanded ? 'See less' : 'See more'}
+                    </Text>
+                  ) : null}
+                </View>
+              );
+            })
+          )}
         </View>
       </ScrollView>
 
@@ -319,7 +534,13 @@ export default function Nav1() {
               </View>
             </View>
 
-            <TouchableOpacity style={styles.drawerItem} onPress={() => setShowMenu(false)}>
+            <TouchableOpacity
+              style={styles.drawerItem}
+              onPress={() => {
+                setShowMenu(false);
+                router.push('/client/account');
+              }}
+            >
               <Ionicons name="person-circle-outline" size={22} color="#0C3A2D" />
               <Text style={styles.drawerItemText}>Account</Text>
             </TouchableOpacity>

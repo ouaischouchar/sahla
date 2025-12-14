@@ -115,12 +115,7 @@ export default function TaskerAccount() {
         return sessionId;
       }
 
-      const cached = await AsyncStorage.getItem('taskerId');
-      if (cached) {
-        setTaskerId(cached);
-        return cached;
-      }
-
+      Alert.alert('Session expired', 'Please log in again.');
       router.replace('/tasker/taskLog');
       return null;
     } catch (err) {
@@ -314,6 +309,7 @@ export default function TaskerAccount() {
         .eq('id', id);
 
       if (error) {
+        console.log('update tasker error:', error);
         Alert.alert('Error', error.message || 'Could not update account.');
         return;
       }
@@ -330,6 +326,9 @@ export default function TaskerAccount() {
         ['taskerPhone', phone || ''],
         ['taskerProfilePic', finalProfile || ''],
       ]);
+
+      // Refresh from DB to ensure the UI stays in sync (and pulls any DB defaults)
+      await loadTasker(id);
 
       Alert.alert('Saved', 'Your account has been updated.');
     } catch (err) {

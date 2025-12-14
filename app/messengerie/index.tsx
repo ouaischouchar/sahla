@@ -3,8 +3,8 @@ import { ActivityIndicator, FlatList, StyleSheet, Text, TouchableOpacity, View }
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import supabase from '../config/supabaseClient';
-import BottomNavBar from '../components/BottomNavBar';
+import supabase from '../../config/supabaseClient';
+import BottomNavBar from '../../components/BottomNavBar';
 
 type ConversationItem = {
   id: string;
